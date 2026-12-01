@@ -1,0 +1,436 @@
+# The engraving station's configuration. Installed as /etc/laser-station/station.toml.
+#
+# As shipped it runs in simulated mode: no real laser is touched. Every key must be
+# present; a key the station does not know, a wrong type or a value out of range stops
+# the service with a sentence naming the key. Two words stand for "not set":
+# "unknown" (commissioning has not found it yet) and "none" (the machine has none).
+# Change it to hardware mode only as docs/commissioning.md says.
+
+# The station's identifier.
+station_id = "garage"
+# "simulated" drives a simulated laser; "hardware" drives the real one.
+mode = "simulated"
+# true only once docs/commissioning.md has been worked through on this machine.
+commissioned = false
+# What was done about the Mark button on the head: "unknown", "covered", "disconnected" or "not_present".
+mark_button = "unknown"
+# Whether the controller ran a list again by itself in doctor remark-test: "unknown", "no" or "yes".
+replays_by_itself = "unknown"
+# true only if the machine has no lens correction file and that was decided on purpose.
+allow_no_correction = false
+# The station's own folder: the job database and the commissioning logs.
+state_dir = "/var/lib/laser-station"
+# The folder of small files shared with the web UI.
+spool_dir = "/var/spool/laser-station"
+# Where the station writes its status, its lock and the answers to laserctl.
+run_dir = "/run/laser-station"
+
+# How the laser's controller is spoken to (docs/contracts/lmc.md).
+[controller]
+# Which command sequences to send: "ezcad" (what EZCAD2 sends) or "galvoplotter".
+dialect = "ezcad"
+# The input bit the foot pedal is wired to, 0 to 15, from doctor pedal-learn.
+pedal_bit = "unknown"
+# What that bit reads while the pedal is pressed, 0 or 1, from doctor pedal-learn.
+pedal_pressed_level = "unknown"
+# The whole input word with nothing pressed, from doctor pedal-learn (for example 0xFFFA).
+idle_input_word = "unknown"
+# The controller's serial reply as four words, as doctor pedal-learn prints it (for example [0, 7, 6, 544]); the first three are checked.
+board_serial = "unknown"
+# The output bit that switches the red pointer, 1 to 15, from the EZCAD2 recording.
+red_light_bit = 8
+# Sent once when the controller is opened: the values EZCAD2 sent on a 20 W fibre machine.
+control_mode = 0
+# Sent once when the controller is opened.
+laser_mode = 1
+# Sent once when the controller is opened.
+delay_mode = 1
+# Sent once when the controller is opened.
+timing_mode = 1
+# Sent once when the controller is opened: two words.
+standby = [2000, 20]
+# Sent once when the controller is opened.
+first_pulse_killer = 200
+# Sent once when the controller is opened. 50 is what EZCAD2 sent to this B4 (A12).
+pwm_half_period = 50
+# Sent once when the controller is opened. 50 is what EZCAD2 sent to this B4 (A12).
+pwm_pulse_width = 50
+# Sent once when the controller is opened: four words.
+fpk_param2 = [0xFFB, 1, 409, 100]
+# Sent once when the controller is opened: four words. What EZCAD2 sent to this B4 (A12).
+fly_res = [0, 131, 1000, 25]
+# Laser-on delay in microseconds; may be negative. From the machine's own pen settings.
+laser_on_delay_us = 100
+# Laser-off delay in microseconds. From the machine's own pen settings.
+laser_off_delay_us = 100
+# Corner delay in microseconds. From the machine's own pen settings.
+polygon_delay_us = 100
+# Wait at the end of each piece of marking, in microseconds.
+end_delay_us = 300
+# Wait after the laser source is opened, in milliseconds.
+open_mo_delay_ms = 8.0
+# Delay after each jump, in the controller's own unit (measured with doctor timing).
+jump_delay = 8
+# How fast the mirrors move between marks, in mm/s.
+jump_speed_mm_s = 2000.0
+# How fast the red dot traces the outline, in mm/s. Can also be tuned live from the web UI.
+preview_speed_mm_s = 4000.0
+# How the red outline is drawn: "two-list" (the dot rests a moment on its first corner about once a
+# second) or "stream" (no pauses; if the Pi stops, the dot keeps tracing for up to three packets,
+# at most about a minute). Leave "two-list" until `laserctl doctor run-dry` has run on the machine.
+# This key may be left out, which means "two-list".
+preview_mode = "two-list"
+# true traces both the bounding box and simplified contours of the actual design in red preview;
+# false traces only the bounding box.
+preview_outline = true
+# Milliseconds per speed count: 1.28 from EZCAD2's numbers, measured at commissioning.
+speed_tick_ms = 1.28
+# The longest piece the laser marks on its own, in seconds (at most 2). If the Pi stops, marking ends within this.
+max_chunk_s = 1.0
+# The most list packets in one piece (at most 16).
+max_chunk_packets = 16
+# The most pieces in one job (at most 3600).
+max_job_chunks = 1200
+# The lowest pulse frequency the laser source accepts, in kHz (1 to 4000; B4 Q-switched is 20 to 80).
+min_frequency_khz = 20.0
+# The highest pulse frequency the laser source accepts, in kHz (1 to 4000; B4 Q-switched is 20 to 80).
+max_frequency_khz = 80.0
+# How long to wait for the controller on USB, in milliseconds (at most 5000).
+usb_timeout_ms = 250
+# The longest pause between two USB transfers, in seconds (0.05 to 0.5, and above pedal.debounce_s), while the laser engraves or shows the red outline. A longer one means the station stalled: no further piece is started, the job ends as interrupted and the red dot goes out.
+stall_limit_s = 0.25
+
+# Where the mirrors point: maps the field in millimetres to the controller's units.
+[field]
+# The side of the square the mirrors span, in mm (FIELDSIZE in the machine's markcfg7).
+field_size_mm = 125.0
+# Size trim across, measured from a real mark (commanded size divided by measured size).
+scale_x = 1.0
+# Size trim away from the operator, measured from a real mark.
+scale_y = 1.0
+# true sends the field's y in the controller's first position word ("Galvo 2 is X").
+swap_xy = true
+# true mirrors left and right, decided by doctor arrow.
+flip_x = false
+# true mirrors front and back, decided by doctor arrow.
+flip_y = false
+# Nothing is ever marked outside this box: min x, min y, max x, max y in mm from the centre.
+window_mm = [-45.0, -45.0, 45.0, 45.0]
+# How far the red dot lands from the beam, x and y in mm, set from a real mark.
+red_offset_mm = [0.0, 0.0]
+# Size trim of the red dot against the beam, x and y.
+red_scale = [1.0, 1.0]
+# The lens correction file from the machine's USB stick, as an absolute path, or "none".
+cor_file = "none"
+# The SHA-256 that correction file must have, or "none".
+cor_sha256 = "none"
+
+# Where the work area sits under the lens (default: full 90 x 90 mm usable 110 mm lens field).
+[jig]
+# The work area's width, in mm.
+face_width_mm = 90.0
+# The work area's height, in mm.
+face_height_mm = 90.0
+# Where the middle of the work area is, x and y in mm from the field's centre.
+centre_mm = [0.0, 0.0]
+# How far the work area is turned counter-clockwise, in degrees, as the operator sees it.
+rotation_deg = 0.0
+# The part of the work area that may be engraved: min x, min y, max x, max y in mm from its top-left corner.
+engrave_window_mm = [1.0, 1.0, 89.0, 89.0]
+
+# Sensible limits on what a job may ask of the laser. Adjust to match your source and materials.
+[plan_limits]
+# The longest a job may take, in seconds (at most 3600).
+max_seconds = 900.0
+# The most line a job may mark, in mm (at most 2000000).
+max_mark_length_mm = 500000.0
+# The most separate lines a job may have (at most 1000000).
+max_paths = 500000
+# The highest power a pass may use, in percent (1 to 100).
+max_power_pct = 100.0
+# The lowest power a pass may use, in percent (1 to 100).
+min_power_pct = 1.0
+# The lowest pulse frequency a pass may use, in kHz (1 to 4000).
+min_frequency_khz = 20.0
+# The highest pulse frequency a pass may use, in kHz (1 to 4000).
+max_frequency_khz = 80.0
+# The most energy a job may put into each square millimetre, in joules (at most 100).
+max_dose_j_mm2 = 25.0
+# The laser source's rated power in watts, for working out energy (1 to 500).
+rated_power_w = 20.0
+# Jump speed in mm/s, for estimating how long a job takes.
+jump_speed_mm_s = 2000.0
+# The most energy a pass may put on each millimetre of line, in joules (at most 5).
+max_line_energy_j_mm = 2.0
+# The slowest marking speed a pass may use, in mm/s (at least 10).
+min_speed_mm_s = 10.0
+# The fastest marking speed a pass may use, in mm/s (at most 20000).
+max_speed_mm_s = 20000.0
+
+# Ceilings checked on the exact bytes sent to the laser, whatever the plan says.
+[mark_limits]
+# The highest power in the bytes, in percent (at most 100).
+max_power_pct = 100.0
+# The longest a job's bytes may take, in seconds (at most 3600).
+max_seconds = 900.0
+
+# When the pedal may arm, preview and engrave (docs/superpowers/specs/contracts/interlock.md).
+[gate]
+# After the laser is switched on, how long a waiting job may still be armed, in seconds (at most 120).
+arm_window_s = 30.0
+# Armed with no pedal activity this long, in seconds, and the pedal goes dead (at most 3600).
+arm_timeout_s = 600.0
+# No engraving this soon after the laser is switched on, in seconds (0 to 300; recommended 15 s).
+warmup_s = 15.0
+# The red dot must have run this long before a hold counts, in seconds (at least 1).
+min_preview_s = 2.0
+# The red dot switches off after this long with no pedal activity when auto_preview is false, in seconds (at most 300).
+preview_timeout_s = 60.0
+# How fresh the red dot's last report must be when a hold begins and when the foot lifts to engrave, in seconds (at most 0.5 in hardware mode).
+preview_status_max_age_s = 0.3
+# How long the permission to engrave stays good after the foot lifts, in seconds (at most 3).
+permit_ttl_s = 1.0
+# After the two-second hold, how long lifting the foot still engraves, in seconds (0.5 to 5, and less than pedal.stuck_s - pedal.hold_s). Kept down longer, nothing is engraved: lift, then hold again.
+release_window_s = 3.0
+# Cooldown after a job ends before another job may arm locally, in seconds (at least 5 in hardware mode).
+local_rearm_s = 5.0
+# A longer pause in the laser thread stops the red dot or the engraving, in seconds (at most 0.5 in hardware mode).
+max_tick_gap_s = 0.5
+# A pedal fault clears once the pedal has been up this long, in seconds.
+pedal_fault_clear_s = 5.0
+# true automatically arms a ready job when the laser is already on (after local_rearm_s following a job);
+# false requires switching the laser off and on or pressing Button B on the Pi.
+auto_arm = true
+# true starts the red-dot preview automatically on arm and keeps it on endlessly (pedal only holds to engrave or stops);
+# false requires tapping the pedal to toggle preview on/off and times out after preview_timeout_s.
+auto_preview = true
+
+# How the pedal's readings become a tap or a hold. Which bit it is comes from [controller].
+[pedal]
+# Other input bits that must read as at rest for a reading to be believed (at least 0xFFF0, the pedal's own bit aside).
+check_mask = 0xFFF0
+# A level counts once it has been steady this long, in seconds (0.02 to 0.1, and at most tap_min_s).
+debounce_s = 0.04
+# A longer silence between readings makes the pedal unknown, in seconds (at most 0.25).
+max_sample_gap_s = 0.1
+# The pedal must have been up this long for a press to count, in seconds (at least 0.2).
+up_before_s = 0.5
+# The shortest press that is a tap, in seconds (at least 0.03).
+tap_min_s = 0.06
+# The longest press that is a tap, in seconds (at most hold_s - 0.5).
+tap_max_s = 0.7
+# How long to hold the pedal before lifting it engraves, in seconds (at least 1).
+hold_s = 2.0
+# Down this long means the pedal is stuck, in seconds (at least hold_s + 2, more than hold_s + gate.release_window_s, at most 30).
+stuck_s = 10.0
+# More flickers than this in a minute means the pedal's line is faulty.
+max_glitches_per_minute = 10
+
+# What shows the station's state: "none", "onboard" (the Pi's own green lamp),
+# "four_lamps" or "rgb". Only the chosen kind's table below is used; all are checked.
+[indicator]
+# Which indicator to drive.
+kind = "onboard"
+
+# The Pi's own green lamp. No wiring at all.
+[indicator.onboard]
+# The lamp's folder in the Pi's system files.
+led_dir = "/sys/class/leds/ACT"
+
+# Four lamps behind a printed label strip, by BCM pin number (docs/wiring.md).
+[indicator.four_lamps]
+# The GOLD lamp's pin.
+gold_pin = 21
+# The BLACK lamp's pin.
+black_pin = 26
+# The LASER lamp's pin.
+laser_pin = 20
+# The OK lamp's pin.
+ok_pin = 16
+# The buzzer's pin, or "none".
+buzzer_pin = 19
+# true if a lamp lights when its pin is high.
+active_high = true
+
+# One colour lamp, by BCM pin number.
+[indicator.rgb]
+# The red channel's pin.
+red_pin = 17
+# The green channel's pin.
+green_pin = 27
+# The blue channel's pin.
+blue_pin = 22
+# true if the lamp's common leg goes to 3.3 V rather than to ground.
+common_anode = false
+# The buzzer's pin, or "none".
+buzzer_pin = "none"
+
+# Where the screen picture goes: "none", "png" (a file, until a screen is fitted),
+# "framebuffer", or "st7789" (the Adafruit Mini PiTFT 1.14", see deploy/README.md).
+[display]
+# Which display to draw on.
+kind = "png"
+# The picture file, used when kind is "png".
+png_path = "/run/laser-station/screen.png"
+# The screen's device, used when kind is "framebuffer".
+framebuffer_device = "/dev/fb0"
+
+# The Adafruit Mini PiTFT 1.14" (240 x 135, ST7789), used when kind is "st7789".
+# It needs SPI switched on (deploy/bootstrap.sh does it).
+[display.st7789]
+# The SPI bus: 0, as the board is wired (with spi_device 0: /dev/spidev0.0).
+spi_bus = 0
+# The SPI chip select: 0 is CE0 (GPIO8), as the board is wired.
+spi_device = 0
+# The data/command pin (BCM): GPIO25 on the board.
+dc_pin = 25
+# The backlight pin: GPIO22 on the board, or "none".
+backlight_pin = 22
+# The reset pin, or "none": the board has none.
+reset_pin = "none"
+# How the picture is turned, as in Adafruit's examples: 90 or 270 is landscape (the two
+# are upside down from each other), 0 or 180 is portrait.
+rotation = 90
+# The SPI clock in Hz, from 1000000 to 64000000.
+speed_hz = 16000000
+# Seconds without any change on the screen before the backlight dims; 0 keeps it bright.
+backlight_timeout_s = 300.0
+# The backlight once dimmed, from 0 (off) to 1 (full).
+backlight_idle = 0.2
+
+# The Mini PiTFT's two buttons: "none", or "two". Button A steps pages; Button B returns
+# to the main page, or (when already on the main page with a READY job and laser on) arms
+# the foot pedal locally. Buttons never fire the laser directly.
+[buttons]
+# Which buttons to read.
+kind = "none"
+# Button A's pin (BCM): GPIO23 on the board.
+a_pin = 23
+# Button B's pin: GPIO24 on the board.
+b_pin = 24
+
+# Starting material presets. Jobs from the web UI can start from any preset or customize
+# power, speed, frequency, spacing, angle, fill/outline and pass count directly.
+[materials.gold]
+# The name people see.
+display_name = "Gold anodized"
+# Which lamp means "load this blank": "gold" or "black".
+lamp = "gold"
+# Its colour on a colour lamp and on the screen: red, green and blue, each 0 to 1.
+led_rgb = [1.0, 0.6, 0.0]
+# true once proven on a real blank; informational only (never blocks queueing).
+calibrated = true
+# What the settings were proven on: date, blank batch, grid id, lens, head height.
+calibration_note = "Starter anodized aluminum preset (110 mm lens)"
+
+# One pass over the artwork.
+[[materials.gold.passes]]
+# The pass's name.
+name = "fill"
+# "hatch" fills the artwork with lines; "contour" traces its outline.
+kind = "hatch"
+# Power in percent.
+power_pct = 80.0
+# Marking speed in mm/s.
+speed_mm_s = 1200.0
+# Pulse frequency in kHz.
+frequency_khz = 60.0
+# Distance between fill lines, in mm.
+line_spacing_mm = 0.03
+# Angle of the fill lines, in degrees.
+angle_deg = 45.0
+# true marks every other line in the opposite direction.
+bidirectional = true
+
+[materials.black]
+# The name people see.
+display_name = "Black anodized"
+# Which lamp means "load this blank": "gold" or "black".
+lamp = "black"
+# Its colour on a colour lamp and on the screen: red, green and blue, each 0 to 1.
+led_rgb = [1.0, 1.0, 1.0]
+# true once proven on a real blank; informational only (never blocks queueing).
+calibrated = true
+# What the settings were proven on: date, blank batch, grid id, lens, head height.
+calibration_note = "Starter anodized aluminum preset (110 mm lens)"
+
+# One pass over the artwork.
+[[materials.black.passes]]
+# The pass's name.
+name = "fill"
+# "hatch" fills the artwork with lines; "contour" traces its outline.
+kind = "hatch"
+# Power in percent.
+power_pct = 80.0
+# Marking speed in mm/s.
+speed_mm_s = 1200.0
+# Pulse frequency in kHz.
+frequency_khz = 60.0
+# Distance between fill lines, in mm.
+line_spacing_mm = 0.03
+# Angle of the fill lines, in degrees.
+angle_deg = 45.0
+# true marks every other line in the opposite direction.
+bidirectional = true
+
+[materials.steel]
+# The name people see.
+display_name = "Stainless steel"
+# Which lamp means "load this blank": "gold" or "black".
+lamp = "black"
+# Its colour on a colour lamp and on the screen: red, green and blue, each 0 to 1.
+led_rgb = [0.75, 0.78, 0.82]
+# true once proven on a real blank; informational only (never blocks queueing).
+calibrated = false
+# What the settings were proven on: date, blank batch, grid id, lens, head height.
+calibration_note = "Starter frosted/etch mark on bare stainless steel"
+
+# One pass over the artwork.
+[[materials.steel.passes]]
+# The pass's name.
+name = "fill"
+# "hatch" fills the artwork with lines; "contour" traces its outline.
+kind = "hatch"
+# Power in percent.
+power_pct = 80.0
+# Marking speed in mm/s.
+speed_mm_s = 1000.0
+# Pulse frequency in kHz.
+frequency_khz = 30.0
+# Distance between fill lines, in mm.
+line_spacing_mm = 0.03
+# Angle of the fill lines, in degrees.
+angle_deg = 45.0
+# true marks every other line in the opposite direction.
+bidirectional = true
+
+[materials.brass]
+# The name people see.
+display_name = "Brass"
+# Which lamp means "load this blank": "gold" or "black".
+lamp = "gold"
+# Its colour on a colour lamp and on the screen: red, green and blue, each 0 to 1.
+led_rgb = [0.85, 0.7, 0.25]
+# true once proven on a real blank; informational only (never blocks queueing).
+calibrated = false
+# What the settings were proven on: date, blank batch, grid id, lens, head height.
+calibration_note = "Starter deep-mark preset on bare brass"
+
+# One pass over the artwork.
+[[materials.brass.passes]]
+# The pass's name.
+name = "fill"
+# "hatch" fills the artwork with lines; "contour" traces its outline.
+kind = "hatch"
+# Power in percent.
+power_pct = 90.0
+# Marking speed in mm/s.
+speed_mm_s = 800.0
+# Pulse frequency in kHz.
+frequency_khz = 30.0
+# Distance between fill lines, in mm.
+line_spacing_mm = 0.03
+# Angle of the fill lines, in degrees.
+angle_deg = 45.0
+# true marks every other line in the opposite direction.
+bidirectional = true

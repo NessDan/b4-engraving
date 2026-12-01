@@ -1,0 +1,15 @@
+# Everything here is deployed to Linux, so text files stay LF on every platform.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.cor binary
+*.whl binary
+*.db binary

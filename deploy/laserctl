@@ -1,0 +1,17 @@
+#!/bin/sh
+# laserctl: ask the engraving station what it is doing, add test jobs, run the
+# commissioning tools. Installed as /usr/local/bin/laserctl.
+#
+# It always runs as the station's user, because that user owns the station's
+# database and is the only one allowed to open the laser. Files you hand it
+# (an SVG to enqueue, for example) must be readable by that user: /tmp works.
+set -eu
+
+if [ "$(id -un)" != "laser" ]; then
+    exec sudo -u laser -- "$0" "$@"
+fi
+
+export PYTHONPATH=/opt/laser-station/current/src
+export PYTHONDONTWRITEBYTECODE=1
+cd /var/lib/laser-station
+exec /usr/bin/python3 -m laserstation.cli "$@"

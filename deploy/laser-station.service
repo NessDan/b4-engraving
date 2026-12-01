@@ -1,0 +1,74 @@
+# The station: reads the pedal, drives the laser, shows the lamps and the screen. It has no
+# network. Installed by deploy/bootstrap.sh as /etc/systemd/system/laser-station.service.
+
+[Unit]
+Description=Engraving station (laser, pedal, lamps and screen; no network)
+After=local-fs.target systemd-udevd.service
+ConditionPathExists=/etc/laser-station/station.toml
+ConditionPathExists=/opt/laser-station/current/src
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=laser
+Group=laser
+# gpio: the lamps, the screen's control pins and its buttons. spi: the screen itself
+# (/dev/spidev0.0; Raspberry Pi OS gives it to this group).
+SupplementaryGroups=laserspool gpio spi
+UMask=0007
+WorkingDirectory=/var/lib/laser-station
+Environment=PYTHONPATH=/opt/laser-station/current/src
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# lgpio (the lamps, the screen's pins and its buttons) makes its notification pipe in this
+# folder: memory, not the SD card, whose stalls already make the station restart itself.
+Environment=LG_WD=/run/laser-station
+ExecStart=/usr/bin/python3 -m laserstation.stationd --config /etc/laser-station/station.toml
+# Whatever ended the service (a stop, a crash, the watchdog), put the controller
+# in its safe state afterwards. This program can only switch things off.
+ExecStopPost=/usr/bin/python3 -m laserstation.safeoff --config /etc/laser-station/station.toml
+# Then the screen's backlight off, so its last picture ("ENGRAVING"...) never stays lit
+# after the station has gone. Its failure is logged and is not the station's ("-").
+ExecStopPost=-/usr/bin/python3 -m laserstation.screenoff --config /etc/laser-station/station.toml
+# Then the Pi's own green lamp gets its kernel trigger back, which the station kept in
+# /run/laser-station while it drove the lamp: a stop that skipped the station's own close
+# (the watchdog's exit, a crash) leaves the lamp frozen otherwise. Its failure is not the
+# station's ("-").
+ExecStopPost=-/usr/bin/python3 -m laserstation.ui.lampback --config /etc/laser-station/station.toml
+Restart=always
+RestartSec=3
+# The service must tell systemd it is alive at least this often, or it is killed
+# and restarted. It only does so while both of its loops are making progress.
+WatchdogSec=20
+TimeoutStartSec=90
+TimeoutStopSec=20
+
+# No network. The service cannot create an internet socket, and IP traffic is
+# refused for its whole process group. PrivateNetwork=yes is deliberately NOT
+# used: tested on this Pi, it hides USB plug events, so the station would never
+# notice the laser being switched on (docs/research/12-usb-hotplug-in-a-sandbox.md).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+
+# Ordinary hardening. Nothing here may restrict /dev: the laser's USB device, the GPIO
+# chip and the screen's SPI device must stay reachable, so no PrivateDevices, DevicePolicy
+# or ProtectClock.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/laser-station /var/spool/laser-station /run/laser-station
+
+# The Pi has 1 GB. If something runs away, lose this service (the laser then
+# stops within a second by design) rather than the whole machine.
+MemoryMax=750M
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

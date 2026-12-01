@@ -1,0 +1,18 @@
+# Development and test environment on the PC (Python 3.13).
+# Runtime packages are pinned to the versions Debian 13 "trixie" ships, because the Pi
+# takes them from apt (see deploy/apt-packages.txt). Checked on the Pi on 2026-11-15.
+numpy==2.2.4
+pillow==11.1.0
+shapely==2.1.0
+pyusb==1.2.1
+gpiozero==2.0.1
+# Pure-Python packages the Pi installs with pip (see ../deploy/requirements-pi.txt, which
+# must name the same version).
+svgelements==1.9.6
+# Test tools. The first two match trixie's apt versions so tests can also run on the Pi.
+pytest==8.3.5
+hypothesis==6.130.5
+ruff
+# Test oracle only: our LMC driver is compared against what galvoplotter would send.
+# It is never imported by the station at run time.
+galvoplotter==0.2.0

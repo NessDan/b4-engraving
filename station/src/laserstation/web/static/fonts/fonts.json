@@ -1,0 +1,13 @@
+[
+  {"id": "cantarell", "name": "Cantarell", "file": "Cantarell-Regular.ttf", "bold": "Cantarell-Bold.ttf", "category": "Sans", "licence": "OFL-Cantarell.txt"},
+  {"id": "varela", "name": "Varela Round", "file": "VarelaRound-Regular.ttf", "category": "Sans", "licence": "OFL-VarelaRound.txt"},
+  {"id": "bebas", "name": "Bebas Neue", "file": "BebasNeue-Regular.ttf", "category": "Display", "licence": "OFL-BebasNeue.txt"},
+  {"id": "stardos", "name": "Stardos Stencil", "file": "StardosStencil-Regular.ttf", "bold": "StardosStencil-Bold.ttf", "category": "Display", "licence": "OFL-StardosStencil.txt"},
+  {"id": "crimson", "name": "Crimson Text", "file": "CrimsonText-Regular.ttf", "bold": "CrimsonText-Bold.ttf", "category": "Serif", "licence": "OFL-CrimsonText.txt"},
+  {"id": "cinzel", "name": "Cinzel", "file": "Cinzel-Regular.ttf", "category": "Serif", "licence": "OFL-Cinzel.txt"},
+  {"id": "arvo", "name": "Arvo", "file": "Arvo-Regular.ttf", "bold": "Arvo-Bold.ttf", "category": "Serif", "licence": "OFL-Arvo.txt"},
+  {"id": "pinyon", "name": "Pinyon Script", "file": "PinyonScript-Regular.ttf", "category": "Script", "licence": "OFL-PinyonScript.txt"},
+  {"id": "kaushan", "name": "Kaushan Script", "file": "KaushanScript-Regular.ttf", "category": "Script", "licence": "OFL-KaushanScript.txt"},
+  {"id": "patrick", "name": "Patrick Hand", "file": "PatrickHand-Regular.ttf", "category": "Script", "licence": "OFL-PatrickHand.txt"},
+  {"id": "plex", "name": "IBM Plex Mono", "file": "IBMPlexMono-Regular.ttf", "bold": "IBMPlexMono-Bold.ttf", "category": "Monospace", "licence": "OFL.txt"}
+]

@@ -1,0 +1,82 @@
+# The web page: phones and laptops on the home network queue jobs and follow the station.
+# It has the network and nothing of the laser: no USB, no GPIO, no screen, and it cannot see
+# the station's job database. Only the pedal at the machine fires; the page has no way to.
+#
+# bootstrap.sh installs and enables it, with its user `laserweb` (in the group `laserspool`
+# only) and /etc/laser-station/web.toml; install.sh restarts it with every release. Its
+# password is set over SSH (deploy/README.md, "The web page").
+
+[Unit]
+Description=Engraving station web page (home network; no laser)
+After=network-online.target laser-station.service
+Wants=network-online.target
+ConditionPathExists=/etc/laser-station/web.toml
+ConditionPathExists=/etc/laser-station/station.toml
+ConditionPathExists=/opt/laser-station/current/src
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=laserweb
+Group=laserweb
+SupplementaryGroups=laserspool
+UMask=0007
+WorkingDirectory=/
+Environment=PYTHONPATH=/opt/laser-station/current/src
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# A private, read-only copy of the station's settings, made by systemd at every start: the
+# page shows the materials and the work area, and estimates times, without the station's
+# file becoming readable by this user. Restart this service after changing station.toml.
+LoadCredential=station.toml:/etc/laser-station/station.toml
+# The page's own database (its jobs, uploads and password hash): /var/lib/laser-web.
+StateDirectory=laser-web
+StateDirectoryMode=0750
+ExecStart=/usr/bin/python3 -m laserstation.webd --config /etc/laser-station/web.toml
+Restart=always
+RestartSec=5
+
+# Port 80, so phones can open http://laser-pi.local, and no other privilege.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# No devices at all: this is what keeps anything from the network away from the laser.
+PrivateDevices=yes
+DevicePolicy=closed
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# The home network only: the kernel drops traffic from anywhere else, so neither a port
+# forward nor the Pi's public IPv6 address can expose the page. Loopback, link-local, the
+# private ranges and IPv6 unique-local addresses, and Tailscale's range (100.64.0.0/10), which
+# is how the page is used away from home (never a port forward). Loopback and link-local are
+# written as their prefixes, not as the names localhost and link-local: systemd-run, with which
+# check-sandbox.sh proves this list, refuses the names.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/64 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 100.64.0.0/10
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# The spool, to queue and cancel jobs and acknowledge its own jobs' events. The station's
+# run folder stays readable (its status.json is meant for everyone); its database does not.
+ReadWritePaths=/var/spool/laser-station
+InaccessiblePaths=-/var/lib/laser-station
+
+# The Pi has 1 GB and the station comes first: converting an upload runs in a child process
+# inside this limit (a guess, not measured), the kernel takes this service first when memory
+# runs out, and it gives way on the CPU while the station engraves.
+MemoryMax=300M
+OOMScoreAdjust=500
+Nice=10
+CPUWeight=20
+
+[Install]
+WantedBy=multi-user.target

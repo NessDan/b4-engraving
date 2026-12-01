@@ -1,0 +1,33 @@
+# The fonts added to the station's page on 2026-11-22, all from the google/fonts repository's ofl/
+# folder (SIL Open Font License 1.1), fetched unchanged and renamed only to fit the server's file names.
+# Cinzel is a variable font; the page and the tests use its default instance (weight 400).
+# OFL-Cantarell.txt came with CRLF line endings (4482 bytes, SHA-256 3d916878ddf8e33ecddd57b8cadfb4c3cf84760cf9c1d66ed3e0654c20403d6e); it is stored with LF.
+# IBM Plex Mono (IBMPlexMono-Regular.ttf, IBMPlexMono-Bold.ttf, OFL.txt) was in the repo before.
+# family  file  source  bytes  sha256  licence
+
+Cantarell  Cantarell-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/cantarell/Cantarell-Regular.ttf  43156  840a255779258a2b24b5e3d1f32a821ed641fdd5ef1e47c4dc180064db9ccfa1  SIL Open Font License 1.1
+Cantarell  Cantarell-Bold.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/cantarell/Cantarell-Bold.ttf  44936  1b15d4acd20df636755bafa1e026e73fb277740aa27442198795fcf0d1cb9818  SIL Open Font License 1.1
+Cantarell  OFL-Cantarell.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/cantarell/OFL.txt  4389  5936d7be63b3992cae977253f82b6ff6051f6f0166da686f917a59dfa5747fb2  SIL Open Font License 1.1
+Varela Round  VarelaRound-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/varelaround/VarelaRound-Regular.ttf  132748  e1e47eb66dbc2ddc106661338e712d9176c9e83c669a82fde155324823d03aa2  SIL Open Font License 1.1
+Varela Round  OFL-VarelaRound.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/varelaround/OFL.txt  4465  45446732635812510428bf1bad902a8b133f3c7348ad8593ecca90895595b278  SIL Open Font License 1.1
+Bebas Neue  BebasNeue-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/bebasneue/BebasNeue-Regular.ttf  61400  08e4623805102d819f58601e46e345648846075e363b2ceb23313c2d1c83ec73  SIL Open Font License 1.1
+Bebas Neue  OFL-BebasNeue.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/bebasneue/OFL.txt  4337  72082f6cb4d04be2ecf7cc7d9e1e7d73787f0af8a5a278a47cade70c16b78341  SIL Open Font License 1.1
+Stardos Stencil  StardosStencil-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/stardosstencil/StardosStencil-Regular.ttf  42624  208b13d15387c282a1c0c439a8e4c38809243d15c361b31da440b25a7e4f39ae  SIL Open Font License 1.1
+Stardos Stencil  StardosStencil-Bold.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/stardosstencil/StardosStencil-Bold.ttf  33044  6b15f50b1b358512d922b5f11937af17e90704587e1d7fb009f1715d2d5dfa74  SIL Open Font License 1.1
+Stardos Stencil  OFL-StardosStencil.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/stardosstencil/OFL.txt  4424  88d3abd47414e7912d0d2eb44ca89e0b1bd7c43cc2ebe58a8a75281ad75a0f60  SIL Open Font License 1.1
+Crimson Text  CrimsonText-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/crimsontext/CrimsonText-Regular.ttf  107200  48e6c5d5ad1d01599d374ecb817e15890d1feb3b8a3a88e527d44c90389e1f06  SIL Open Font License 1.1
+Crimson Text  CrimsonText-Bold.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/crimsontext/CrimsonText-Bold.ttf  112796  a3a0765fc5e8d0b49b540a23aefe0184887dd79f06a0bdf4db7035cea6befa93  SIL Open Font License 1.1
+Crimson Text  OFL-CrimsonText.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/crimsontext/OFL.txt  4393  50fd67cddc097377a5c871e8452b778bc5aedfa3480a705cb27c5e3a078218df  SIL Open Font License 1.1
+Cinzel  Cinzel-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/cinzel/Cinzel%5Bwght%5D.ttf  125468  f4d83d34d1f6c741193e4acf4b3dff9531e5a67b6aa65228d00a7db72a4e0f34  SIL Open Font License 1.1
+Cinzel  OFL-Cinzel.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/cinzel/OFL.txt  4383  f2b3029aba64c378bf0963b62945eee15e564fe4330b934c8f2eb058282b5e83  SIL Open Font License 1.1
+Arvo  Arvo-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/arvo/Arvo-Regular.ttf  38780  f41bd41471ec2db7140351bdde614da5341524503598ff7fe79f3c89c13b605e  SIL Open Font License 1.1
+Arvo  Arvo-Bold.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/arvo/Arvo-Bold.ttf  37652  6239b2edee762db0ab99343137c9ba15ae81fc843da2e76a0a395781748cc21f  SIL Open Font License 1.1
+Arvo  OFL-Arvo.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/arvo/OFL.txt  4393  359671bf16c00cae69cb66d041296b2adc7a4becd73a463cb8c5e101d97c7986  SIL Open Font License 1.1
+Pinyon Script  PinyonScript-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/pinyonscript/PinyonScript-Regular.ttf  151412  4aab130a6ed27f8b8117738c84a5602edf9300cdcc0651a9a65bf96f451ac29a  SIL Open Font License 1.1
+Pinyon Script  OFL-PinyonScript.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/pinyonscript/OFL.txt  4384  61d07cb0eaa943943648df2b11d0c2210e772053c192871e13f680b53fe0b77e  SIL Open Font License 1.1
+Kaushan Script  KaushanScript-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/kaushanscript/KaushanScript-Regular.ttf  210672  6d8d379d9bba98178bee476d68114c8f83812c18005ecccf679e70f60e03d8f6  SIL Open Font License 1.1
+Kaushan Script  OFL-KaushanScript.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/kaushanscript/OFL.txt  4492  3336bf5d4e7eedba48ecb831f37bf676e901c39f2e6a422cceadd9d2ffa55be8  SIL Open Font License 1.1
+Patrick Hand  PatrickHand-Regular.ttf  https://raw.githubusercontent.com/google/fonts/main/ofl/patrickhand/PatrickHand-Regular.ttf  214772  0f173b3e6cb6d1af25babf7f0057c5ac4ee11f9992b0469bb817e967ef4ad0fc  SIL Open Font License 1.1
+Patrick Hand  OFL-PatrickHand.txt  https://raw.githubusercontent.com/google/fonts/main/ofl/patrickhand/OFL.txt  4376  377f4f9c19e935228552478eb68cc2ed82910988a60ba60e2ac73b09f32d02d1  SIL Open Font License 1.1
+
+# total of the files above: 1400696 bytes

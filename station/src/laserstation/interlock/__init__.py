@@ -1,0 +1,101 @@
+"""The pedal logic and the gate that decides when the laser may emit.
+
+``pedal`` turns raw readings of the foot pedal into gestures: a tap, or a press held for
+two seconds and then released. ``machine`` is the one state machine that turns those
+gestures, and nothing else, into a single-use permit to engrave one job. Since the owner's
+decision of 2026-11-16 the permit comes on the release after a completed hold, never on the
+hold itself.
+
+Pure: no I/O, no clock, no threads, nothing at import time. Time always arrives as an
+argument. Contract: docs/superpowers/specs/contracts/interlock.md.
+"""
+
+from laserstation.interlock.machine import (
+    HELD_TOO_LONG,
+    HOLD_BROKEN,
+    LIFT_TO_ENGRAVE,
+    PEDAL_SLOW_IN_HOLD,
+    PEDAL_UNREADABLE,
+    STALLED_DURING_HOLD,
+    STALLED_WHILE_ENGRAVING,
+    Action,
+    Attached,
+    Detached,
+    EngraveFinished,
+    EngraveRefused,
+    EngraveStarted,
+    Event,
+    Gate,
+    GateConfig,
+    GateState,
+    JournalFailed,
+    JournalReady,
+    LinkFault,
+    Offer,
+    Pedal,
+    PreviewStatus,
+    Report,
+    RequestJournal,
+    Shutdown,
+    StartEngrave,
+    StartPreview,
+    StopLink,
+    Tick,
+    Withdraw,
+    check_hardware_limits,
+    check_release_window,
+)
+from laserstation.interlock.pedal import (
+    SLOW_READINGS_S,
+    SLOW_SILENCES,
+    Level,
+    PedalConfig,
+    PedalEvent,
+    PedalEventKind,
+    PedalMonitor,
+    level_of,
+)
+
+__all__ = [
+    "HELD_TOO_LONG",
+    "HOLD_BROKEN",
+    "LIFT_TO_ENGRAVE",
+    "PEDAL_SLOW_IN_HOLD",
+    "PEDAL_UNREADABLE",
+    "SLOW_READINGS_S",
+    "SLOW_SILENCES",
+    "STALLED_DURING_HOLD",
+    "STALLED_WHILE_ENGRAVING",
+    "Action",
+    "Attached",
+    "Detached",
+    "EngraveFinished",
+    "EngraveRefused",
+    "EngraveStarted",
+    "Event",
+    "Gate",
+    "GateConfig",
+    "GateState",
+    "JournalFailed",
+    "JournalReady",
+    "Level",
+    "LinkFault",
+    "Offer",
+    "Pedal",
+    "PedalConfig",
+    "PedalEvent",
+    "PedalEventKind",
+    "PedalMonitor",
+    "PreviewStatus",
+    "Report",
+    "RequestJournal",
+    "Shutdown",
+    "StartEngrave",
+    "StartPreview",
+    "StopLink",
+    "Tick",
+    "Withdraw",
+    "check_hardware_limits",
+    "check_release_window",
+    "level_of",
+]

@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<title>B4 Engraving</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/font.js" defer></script>
+<script src="/static/stamps.js" defer></script>
+<script src="/static/editor.js" defer></script>
+<script src="/static/pattern.js" defer></script>
+<script src="/static/starters.js" defer></script>
+<script src="/static/laser-controls.js" defer></script>
+<script src="/static/testgrid.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">
+      <span class="icon i-laser brand-mark" aria-hidden="true"></span>
+      <h1>B4 Engraving</h1>
+    </div>
+    <span id="station-state" class="pill" data-mode="starting" role="status" aria-live="polite">…</span>
+    <nav id="tabs" class="tabs" aria-label="Pages">
+      <button type="button" class="tab" data-tab="main" aria-pressed="true">Engrave</button>
+      <button type="button" class="tab" data-tab="grid" aria-pressed="false">Test Grid</button>
+      <button type="button" class="tab" data-tab="setup" aria-pressed="false">Presets &amp; Setup</button>
+      <button type="button" id="logout" class="quiet icon-only" hidden aria-label="Log out" title="Log out"><span class="icon i-logout" aria-hidden="true"></span></button>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section id="login" class="card login" hidden>
+    <span class="icon i-lock login-mark" aria-hidden="true"></span>
+    <h2>Log in</h2>
+    <p id="login-note" class="note"></p>
+    <form id="login-form">
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="primary wide">Log in</button>
+    </form>
+    <p id="login-error" class="error" role="alert"></p>
+  </section>
+
+  <div id="page-main" class="layout" hidden>
+    <section id="station" class="card station">
+      <div class="station-head">
+        <span class="eyebrow">The station says</span>
+        <span id="station-age" class="age"></span>
+      </div>
+      <p id="station-message" class="message" aria-live="polite">Reading the station…</p>
+      <p id="station-detail" class="detail"></p>
+      <div id="station-progress" class="progress" hidden><div id="station-bar" class="bar"></div></div>
+      <ol id="machine-steps" class="steps" aria-label="At the machine" hidden>
+        <li data-step="1"><span class="icon i-power" aria-hidden="true"></span><span>Switch on</span></li>
+        <li data-step="2"><span class="icon i-target" aria-hidden="true"></span><span>Red outline</span></li>
+        <li data-step="3"><span class="icon i-pedal" aria-hidden="true"></span><span>Hold, then lift</span></li>
+        <li data-step="4"><span class="icon i-check" aria-hidden="true"></span><span>Done</span></li>
+      </ol>
+      <p id="station-next" class="next"></p>
+      <p class="safety"><span class="icon i-shield" aria-hidden="true"></span><span>Only the foot pedal at the machine engraves. This page queues, cancels and follows jobs.</span></p>
+    </section>
+
+    <section id="new-job" class="card design" aria-labelledby="design-title">
+      <div class="section-head">
+        <h2 id="design-title">Design</h2>
+        <button type="button" id="designs-open" class="small" aria-haspopup="dialog" title="Saved designs, kept on the Pi"><span class="icon i-folder" aria-hidden="true"></span><span>Designs</span></button>
+      </div>
+
+      <p id="fonts-note" class="fonts-note" role="status" hidden><span>The lettering did not load, so text cannot be added yet.</span> <button type="button" id="fonts-retry" class="small">Retry</button></p>
+      <div id="editor" class="editor" data-mode="edit">
+        <div class="face-wrap">
+          <svg id="face" class="face" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The work area, with the design on it" aria-describedby="face-help"></svg>
+          <div id="zoom" class="zoom" role="group" aria-label="Zoom" hidden>
+            <button type="button" class="icon-only" id="zoom-out" aria-label="Zoom out" title="Zoom out"><span class="icon i-minus" aria-hidden="true"></span></button>
+            <button type="button" class="icon-only" id="zoom-in" aria-label="Zoom in" title="Zoom in (Ctrl and the wheel, or two fingers on the empty work area)"><span class="icon i-plus" aria-hidden="true"></span></button>
+            <button type="button" id="zoom-fit" class="zoom-fit" aria-label="Fit the whole work area" title="Fit the whole work area">Fit</button>
+          </div>
+          <p id="face-help" class="visually-hidden">Tap or click a thing to select it, then drag it, a corner or the knob. With the keyboard: Layers selects a thing, the arrow keys move it (with Shift, 1 mm at a time), Delete takes it off, Ctrl+Z undoes. Zoomed in with nothing selected, the arrow keys move the view.</p>
+          <div id="invite" class="invite" hidden>
+            <p class="invite-line"><span class="icon i-sparkle" aria-hidden="true"></span><span>Start with text, a stamp or a drawing, or tap a starter</span></p>
+            <div id="starters" class="starters" role="group" aria-label="Starting designs"></div>
+          </div>
+        </div>
+        <p id="design-alert" class="design-alert" role="alert"></p>
+
+        <div id="slot" class="slot" data-show="dock">
+          <div id="dock" class="dock" role="toolbar" aria-label="Add to the work area">
+            <button type="button" data-tool="text"><span class="icon i-text" aria-hidden="true"></span><span>Text</span></button>
+            <button type="button" data-tool="shapes" aria-expanded="false" aria-controls="sheet-shapes"><span class="icon i-shapes" aria-hidden="true"></span><span>Shapes</span></button>
+            <button type="button" data-tool="stamps" aria-expanded="false" aria-controls="sheet-stamps"><span class="icon i-stamp" aria-hidden="true"></span><span>Stamps</span></button>
+            <button type="button" data-tool="draw" aria-pressed="false"><span class="icon i-draw" aria-hidden="true"></span><span>Draw</span></button>
+            <button type="button" data-tool="import"><span class="icon i-upload" aria-hidden="true"></span><span>Import</span></button>
+            <span class="dock-gap" aria-hidden="true"></span>
+            <button type="button" data-tool="layers" aria-expanded="false" aria-controls="sheet-layers" title="Everything on the work area"><span class="icon i-layers" aria-hidden="true"></span><span>Layers</span></button>
+            <button type="button" data-tool="undo" disabled title="Undo"><span class="icon i-undo" aria-hidden="true"></span><span>Undo</span></button>
+            <button type="button" data-tool="redo" disabled title="Redo"><span class="icon i-redo" aria-hidden="true"></span><span>Redo</span></button>
+          </div>
+
+          <div id="context" class="context" data-pane="none" role="group" aria-label="The selected thing" hidden>
+            <div class="ctx-top" data-for="text">
+              <textarea id="ctx-text" rows="1" maxlength="200" spellcheck="false" autocomplete="off" enterkeyhint="enter" aria-label="Text" aria-describedby="ctx-note"></textarea>
+              <div class="stepper" role="group" aria-label="Height of a capital">
+                <button type="button" class="icon-only" data-step="text-size" data-by="-0.5" aria-label="Smaller" title="Smaller"><span class="icon i-minus" aria-hidden="true"></span></button>
+                <output id="ctx-text-size" aria-live="polite">–</output>
+                <button type="button" class="icon-only" data-step="text-size" data-by="0.5" aria-label="Larger" title="Larger"><span class="icon i-plus" aria-hidden="true"></span></button>
+              </div>
+            </div>
+            <div class="ctx-top" data-for="shape">
+              <div class="seg" id="ctx-fill" role="group" aria-label="Fill">
+                <button type="button" data-filled="true" aria-pressed="false">Filled</button>
+                <button type="button" data-filled="false" aria-pressed="false">Outline</button>
+              </div>
+              <label class="slider" id="ctx-stroke-row">
+                <span class="slider-name">Line</span>
+                <input id="ctx-stroke" type="range" min="0.3" max="3" step="0.1" aria-label="Line width">
+                <output id="ctx-stroke-value">–</output>
+              </label>
+            </div>
+            <div class="ctx-top" data-for="stamp">
+              <span class="slider-name">Size</span>
+              <div class="stepper" role="group" aria-label="Size">
+                <button type="button" class="icon-only" data-step="stamp-size" data-by="-1" aria-label="Smaller" title="Smaller"><span class="icon i-minus" aria-hidden="true"></span></button>
+                <output id="ctx-stamp-size" aria-live="polite">–</output>
+                <button type="button" class="icon-only" data-step="stamp-size" data-by="1" aria-label="Larger" title="Larger"><span class="icon i-plus" aria-hidden="true"></span></button>
+              </div>
+            </div>
+            <div class="ctx-bar">
+              <div class="ctx-strip">
+                <div class="ctx-actions ctx-more" data-for="text">
+                  <button type="button" id="ctx-more" aria-expanded="false" aria-controls="sheet-text" aria-label="More text options: font, curve, spacing, alignment" title="Font, curve, spacing"><span id="ctx-more-aa" class="aa aa-bold" aria-hidden="true">Aa</span><span class="lbl">More</span></button>
+                </div>
+                <label class="slider pen-slider" data-for="draw">
+                  <span class="slider-name">Pen</span>
+                  <input id="ctx-pen" type="range" min="0.4" max="2.5" step="0.1" value="0.8" aria-label="Pen width">
+                  <span class="pen-dot-box" aria-hidden="true"><span id="ctx-pen-dot" class="pen-dot"></span></span>
+                  <output id="ctx-pen-value">0.8 mm</output>
+                </label>
+                <div id="ctx-colours" class="colour-list" role="group" aria-label="Colours that engrave" data-for="import"></div>
+                <div id="ctx-actions" class="ctx-actions" role="toolbar" aria-label="The selection" data-for="text shape stamp import drawing">
+                  <button type="button" data-act="centre" aria-label="Centre" title="Centre"><span class="icon i-centre" aria-hidden="true"></span><span class="lbl">Centre</span></button>
+                  <button type="button" data-act="duplicate" aria-label="Copy" title="Copy"><span class="icon i-duplicate" aria-hidden="true"></span><span class="lbl">Copy</span></button>
+                  <button type="button" data-act="front" aria-label="To front" title="To front"><span class="icon i-front" aria-hidden="true"></span><span class="lbl">To front</span></button>
+                  <button type="button" data-act="back" aria-label="To back" title="To back"><span class="icon i-back" aria-hidden="true"></span><span class="lbl">To back</span></button>
+                  <button type="button" data-act="exact" id="exact-toggle" aria-expanded="false" aria-controls="exact" aria-label="Exact" title="Exact numbers"><span class="icon i-exact" aria-hidden="true"></span><span class="lbl">Exact</span></button>
+                </div>
+              </div>
+              <div class="ctx-actions" data-for="text shape stamp import drawing">
+                <button type="button" data-act="remove" class="danger" aria-label="Delete" title="Delete"><span class="icon i-trash" aria-hidden="true"></span><span class="lbl">Delete</span></button>
+              </div>
+              <button type="button" id="ctx-done" class="done" aria-label="Done" title="Done"><span class="icon i-check" aria-hidden="true"></span><span class="lbl">Done</span></button>
+            </div>
+            <p id="ctx-note" class="ctx-note" hidden></p>
+            <div id="exact" class="exact" hidden>
+              <label>Centre x (mm) <input data-exact="x" type="number" step="0.1" inputmode="decimal"></label>
+              <label>Centre y (mm) <input data-exact="y" type="number" step="0.1" inputmode="decimal"></label>
+              <label>Width (mm) <input data-exact="w" type="number" step="0.1" min="0.5" inputmode="decimal"></label>
+              <label>Height (mm) <input data-exact="h" type="number" step="0.1" min="0.5" inputmode="decimal"></label>
+              <div class="exact-turn">
+                <label>Turn (°) <input data-exact="rot" type="number" step="1" inputmode="decimal"></label>
+                <div class="stepper" role="group" aria-label="Turn in steps of 15°">
+                  <button type="button" class="icon-only" data-step="turn" data-by="-1" aria-label="Turn 15° back" title="Turn 15° back"><span class="icon i-turn-back" aria-hidden="true"></span></button>
+                  <button type="button" class="icon-only" data-step="turn" data-by="1" aria-label="Turn 15° on" title="Turn 15° on"><span class="icon i-turn" aria-hidden="true"></span></button>
+                </div>
+              </div>
+              <div class="exact-tools">
+                <div class="tool-group" role="group" aria-label="Mirror">
+                  <button type="button" class="icon-only" data-act="flip-x" aria-label="Flip horizontally" title="Flip horizontally"><span class="icon i-flip-x" aria-hidden="true"></span></button>
+                  <button type="button" class="icon-only" data-act="flip-y" aria-label="Flip vertically" title="Flip vertically"><span class="icon i-flip-y" aria-hidden="true"></span></button>
+                </div>
+                <div class="tool-group" role="group" aria-label="Align to the engrave area">
+                  <button type="button" class="icon-only" data-align-to="left" aria-label="Align left, on the engrave area" title="Align left"><span class="icon i-al-left" aria-hidden="true"></span></button>
+                  <button type="button" class="icon-only" data-align-to="centre" aria-label="Centre across, on the engrave area" title="Centre across"><span class="icon i-al-centre" aria-hidden="true"></span></button>
+                  <button type="button" class="icon-only" data-align-to="right" aria-label="Align right, on the engrave area" title="Align right"><span class="icon i-al-right" aria-hidden="true"></span></button>
+                  <button type="button" class="icon-only" data-align-to="top" aria-label="Align top, on the engrave area" title="Align top"><span class="icon i-al-top" aria-hidden="true"></span></button>
+                  <button type="button" class="icon-only" data-align-to="middle" aria-label="Centre down, on the engrave area" title="Centre down"><span class="icon i-al-middle" aria-hidden="true"></span></button>
+                  <button type="button" class="icon-only" data-align-to="bottom" aria-label="Align bottom, on the engrave area" title="Align bottom"><span class="icon i-al-bottom" aria-hidden="true"></span></button>
+                </div>
+                <button type="button" class="icon-only" id="grid-toggle" aria-pressed="false" aria-label="Grid of 5 mm; dragging snaps to whole millimetres" title="Grid"><span class="icon i-grid" aria-hidden="true"></span></button>
+              </div>
+            </div>
+          </div>
+
+          <div id="preview-bar" class="preview-bar" data-state="preview" hidden>
+            <div class="pv-head">
+              <span class="icon i-check pv-mark" aria-hidden="true"></span>
+              <p id="pv-title" class="pv-title">This is exactly what the laser will mark</p>
+              <span id="pv-time" class="pv-time"></span>
+            </div>
+            <p id="pv-detail" class="pv-detail"></p>
+            <div class="pv-scrub">
+              <button type="button" id="pv-play" class="icon-only" aria-label="Play the burn" title="Play"><span id="pv-play-icon" class="icon i-play" aria-hidden="true"></span></button>
+              <input id="pv-scrub" type="range" min="0" max="1000" step="1" value="1000" aria-label="How far the burn has gone">
+            </div>
+            <details id="pv-ignored" class="pv-ignored" hidden>
+              <summary id="pv-ignored-sum"></summary>
+              <ul id="pv-ignored-list"></ul>
+            </details>
+            <p id="pv-warnings" class="warn-banner" role="status" hidden></p>
+            <p id="pv-note" class="note"></p>
+            <div class="pv-actions">
+              <button type="button" id="pv-edit"><span class="icon i-edit" aria-hidden="true"></span><span>Back to editing</span></button>
+              <button type="button" id="pv-new" class="primary"><span class="icon i-plus" aria-hidden="true"></span><span>New design</span></button>
+              <button type="button" id="pv-again"><span class="icon i-edit" aria-hidden="true"></span><span>Edit this one</span></button>
+              <button type="button" id="pv-save"><span class="icon i-bookmark" aria-hidden="true"></span><span>Save this design</span></button>
+            </div>
+          </div>
+
+          <div id="sheet-text" class="sheet sheet-light" role="dialog" aria-label="Text" hidden>
+            <div class="sheet-head">
+              <h3>Text</h3>
+              <button type="button" class="icon-only quiet" data-close aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
+            </div>
+            <div class="text-options">
+              <div class="font-head">
+                <span class="slider-name" id="font-title">Font</span>
+                <button type="button" id="font-bold" class="small" aria-pressed="false" title="Bold, where the font has it"><span class="aa aa-bold" aria-hidden="true">B</span><span>Bold</span></button>
+              </div>
+              <div id="ctx-font" class="font-list" role="group" aria-labelledby="font-title"></div>
+              <div class="option-row">
+                <label class="slider">
+                  <span class="slider-name">Curve</span>
+                  <input id="opt-arc" type="range" min="-300" max="300" step="1" value="0" aria-label="Curve, in degrees" list="opt-arc-detent">
+                  <output id="opt-arc-value">Straight</output>
+                </label>
+                <button type="button" id="opt-arc-reset" class="small" title="Make it straight again">Reset</button>
+              </div>
+              <datalist id="opt-arc-detent"><option value="0"></option></datalist>
+              <label class="slider">
+                <span class="slider-name">Spacing</span>
+                <input id="opt-spacing" type="range" min="-5" max="40" step="1" value="0" aria-label="Letter spacing, in percent of the letter size">
+                <output id="opt-spacing-value">0 %</output>
+              </label>
+              <label class="slider" id="opt-pen-row">
+                <span class="slider-name">Pen</span>
+                <input id="opt-pen" type="range" min="0.3" max="1.2" step="0.1" value="0.5" aria-label="Line width">
+                <output id="opt-pen-value">0.5 mm</output>
+              </label>
+              <div class="option-row">
+                <span class="slider-name">Align</span>
+                <div class="seg" id="opt-align" role="group" aria-label="Align the lines">
+                  <button type="button" data-align="left" aria-pressed="false">Left</button>
+                  <button type="button" data-align="center" aria-pressed="true">Centre</button>
+                  <button type="button" data-align="right" aria-pressed="false">Right</button>
+                </div>
+              </div>
+              <p id="opt-note" class="sheet-hint"></p>
+            </div>
+          </div>
+
+          <div id="sheet-layers" class="sheet" role="dialog" aria-label="Layers" hidden>
+            <div class="sheet-head">
+              <h3>Layers</h3>
+              <button type="button" class="icon-only quiet" data-close aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
+            </div>
+            <p class="sheet-hint">Front first. Tap one to select it.</p>
+            <ol id="layer-list" class="layers"></ol>
+            <p id="layers-empty" class="sheet-hint" hidden>Nothing on the work area yet.</p>
+          </div>
+
+          <div id="sheet-shapes" class="sheet" role="dialog" aria-label="Shapes" hidden>
+            <div class="sheet-head">
+              <h3>Shapes</h3>
+              <button type="button" class="icon-only quiet" data-close aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
+            </div>
+            <div id="shape-tiles" class="tiles"></div>
+          </div>
+
+          <div id="sheet-stamps" class="sheet" role="dialog" aria-label="Stamps" hidden>
+            <div class="sheet-head">
+              <div class="seg" id="stamp-mode" role="group" aria-label="One stamp or a pattern">
+                <button type="button" data-mode="one" aria-pressed="true">One stamp</button>
+                <button type="button" data-mode="pattern" aria-pressed="false">Pattern</button>
+              </div>
+              <button type="button" class="icon-only quiet" data-close aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
+            </div>
+            <div class="seg seg-wide" id="stamp-groups" role="group" aria-label="Kind of stamp">
+              <button type="button" data-group="basics" aria-pressed="true">Basics</button>
+              <button type="button" data-group="nature" aria-pressed="false">Nature</button>
+              <button type="button" data-group="objects" aria-pressed="false">Objects</button>
+            </div>
+            <p id="stamp-hint" class="sheet-hint">Tap a stamp to put it on the work area.</p>
+            <div id="stamp-tiles" class="tiles"></div>
+            <div id="pattern-controls" class="pattern" hidden>
+              <div class="stepper" role="group" aria-label="Stamp size">
+                <span class="stepper-name">Size</span>
+                <button type="button" class="icon-only" data-step="pattern-size" data-by="-1" aria-label="Smaller" title="Smaller"><span class="icon i-minus" aria-hidden="true"></span></button>
+                <output id="pattern-size">8 mm</output>
+                <button type="button" class="icon-only" data-step="pattern-size" data-by="1" aria-label="Larger" title="Larger"><span class="icon i-plus" aria-hidden="true"></span></button>
+              </div>
+              <div class="stepper" role="group" aria-label="Spacing">
+                <span class="stepper-name">Spacing</span>
+                <button type="button" class="icon-only" data-step="pattern-gap" data-by="-0.5" aria-label="Closer" title="Closer"><span class="icon i-minus" aria-hidden="true"></span></button>
+                <output id="pattern-gap">2 mm</output>
+                <button type="button" class="icon-only" data-step="pattern-gap" data-by="0.5" aria-label="Further apart" title="Further apart"><span class="icon i-plus" aria-hidden="true"></span></button>
+              </div>
+              <button type="button" id="pattern-fill" class="primary wide" disabled>Fill the work area</button>
+            </div>
+          </div>
+        </div>
+        <div id="scrim" class="scrim" hidden></div>
+
+        <div class="materials">
+          <span class="label-text" id="material-label">Material preset</span>
+          <div id="material-chips" class="chips" role="group" aria-labelledby="material-label"></div>
+          <select id="material" hidden aria-hidden="true" tabindex="-1"></select>
+          <p id="material-note" class="note"></p>
+        </div>
+
+        <section id="laser-panel" class="laser-panel" aria-label="Laser settings">
+          <button type="button" id="laser-toggle" class="laser-toggle" aria-expanded="true" aria-controls="laser-body">
+            <span class="laser-toggle-left">
+              <span class="laser-toggle-title">Laser settings</span>
+              <span id="laser-custom-badge" class="badge custom" hidden>Modified</span>
+            </span>
+            <span id="laser-summary" class="laser-summary"></span>
+          </button>
+          <div id="laser-body" class="laser-body">
+            <div id="laser-passes" class="laser-passes"></div>
+            <div class="laser-actions">
+              <button type="button" id="laser-add-pass" class="small">+ Add pass</button>
+              <button type="button" id="laser-reset" class="small quiet" hidden>Reset to preset</button>
+              <button type="button" id="laser-update-preset" class="small" hidden>Update preset</button>
+              <button type="button" id="laser-save-preset" class="small">Save as new</button>
+            </div>
+            <div id="laser-physics" class="laser-physics" aria-label="Calculated laser energy"></div>
+            <p id="laser-banner" class="warn-banner" role="status" hidden></p>
+          </div>
+        </section>
+
+        <section id="rp-panel" class="laser-panel" aria-label="Red preview settings">
+          <button type="button" id="rp-toggle" class="laser-toggle" aria-expanded="false" aria-controls="rp-body">
+            <span class="laser-toggle-left">
+              <span class="laser-toggle-title">Red preview</span>
+              <span id="rp-custom-badge" class="badge custom" hidden>Custom</span>
+            </span>
+            <span id="rp-summary" class="laser-summary"></span>
+          </button>
+          <div id="rp-body" class="laser-body rp-body" hidden>
+            <div class="rp-speed-block">
+              <div class="rp-row-head">
+                <label class="rp-label" for="rp-speed-num">Speed (mm/s)</label>
+                <input id="rp-speed-num" class="rp-num" type="number" min="500" max="20000" step="250" inputmode="numeric">
+              </div>
+              <input id="rp-speed-range" class="rp-range" type="range" min="500" max="20000" step="250" value="4000" aria-label="Red preview speed in mm/s">
+              <div id="rp-speed-pills" class="rp-pills" role="group" aria-label="Quick red preview speeds">
+                <button type="button" class="small" data-rp-speed="1500">1500</button>
+                <button type="button" class="small" data-rp-speed="4000">4000</button>
+                <button type="button" class="small" data-rp-speed="8000">8000</button>
+                <button type="button" class="small" data-rp-speed="15000">15000</button>
+                <button type="button" class="small" data-rp-speed="20000">20000</button>
+              </div>
+            </div>
+            <div class="rp-toggles">
+              <div class="rp-group">
+                <span class="rp-label">Shape</span>
+                <div id="rp-shape" class="seg seg-compact" role="group" aria-label="Red preview shape">
+                  <button type="button" data-rp-outline="1" aria-pressed="true">Box + outline</button>
+                  <button type="button" data-rp-outline="0" aria-pressed="false">Box only</button>
+                </div>
+              </div>
+              <div id="rp-detail-group" class="rp-group">
+                <span class="rp-label">Detail</span>
+                <div id="rp-detail" class="seg seg-compact" role="group" aria-label="Red preview contour detail">
+                  <button type="button" data-rp-tol="0.6" aria-pressed="false">Fast</button>
+                  <button type="button" data-rp-tol="0.25" aria-pressed="true">Balanced</button>
+                  <button type="button" data-rp-tol="0.12" aria-pressed="false">Detailed</button>
+                </div>
+              </div>
+            </div>
+            <p id="rp-hint" class="note">Higher speed and Fast detail trace faster and look steadier. Very high speeds may slightly round sharp corners on the red outline without affecting the actual engraving.</p>
+            <div class="laser-actions rp-actions">
+              <button type="button" id="rp-apply" class="primary small" hidden>Apply to live preview</button>
+              <button type="button" id="rp-reset" class="small quiet" hidden>Reset default</button>
+              <span id="rp-status" class="rp-status" role="status"></span>
+            </div>
+          </div>
+        </section>
+
+        <label class="field label-field">Name on the station's screen <input id="label" type="text" maxlength="80" autocomplete="off" placeholder="design"></label>
+        <div id="go" class="go">
+          <button type="button" id="preview" class="primary wide preview-go" disabled><span class="icon i-eye" aria-hidden="true"></span><span id="preview-text">Preview engraving</span></button>
+          <button type="button" id="pv-queue" class="primary wide preview-go" hidden><span class="icon i-check" aria-hidden="true"></span><span>Queue</span></button>
+          <span id="rough" class="rough" role="note" hidden></span>
+          <p id="rough-note" class="rough-note" hidden></p>
+        </div>
+        <input id="import-file" type="file" accept=".svg,image/svg+xml" hidden>
+      </div>
+    </section>
+
+    <section id="waiting-card" class="card list">
+      <div class="section-head">
+        <h2>Waiting</h2>
+        <span id="waiting-count" class="count"></span>
+      </div>
+      <p id="waiting-empty" class="empty">No job of this page is waiting.</p>
+      <ol id="waiting" class="jobs"></ol>
+    </section>
+
+    <section id="history-card" class="card list">
+      <div class="section-head">
+        <h2>History</h2>
+        <span id="history-count" class="count"></span>
+      </div>
+      <p id="history-empty" class="empty">Nothing finished yet.</p>
+      <ol id="history" class="jobs"></ol>
+    </section>
+  </div>
+
+  <div id="page-grid" class="grid-layout" hidden>
+    <section class="card tg-preview-card">
+      <div class="section-head">
+        <h2>Test Grid</h2>
+        <span id="tg-meta" class="tg-meta"></span>
+      </div>
+      <div id="tg-templates" class="tpl-chips" role="group" aria-label="Quick test grid templates"></div>
+      <div class="tg-canvas-wrap">
+        <svg id="tg-canvas" class="tg-canvas" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Test grid preview on the work area"></svg>
+      </div>
+      <p id="tg-inspect" class="tg-inspect"></p>
+      <p id="tg-warning" class="warn-banner" role="status" hidden></p>
+      <div class="tg-actions">
+        <button type="button" id="tg-preview" class="primary">Preview grid</button>
+        <button type="button" id="tg-queue" class="primary" disabled>Queue test grid</button>
+      </div>
+    </section>
+
+    <section class="card tg-controls-card">
+      <h2>Sweep parameters</h2>
+      <div class="tg-group">
+        <div class="lp-grid two">
+          <label class="lp-field"><span>Grid ID (etched on part)</span><input id="tg-grid-id" type="text" maxlength="32" autocomplete="off"></label>
+          <label class="lp-field"><span>Material surface</span><select id="tg-material"></select></label>
+        </div>
+      </div>
+
+      <div class="tg-group">
+        <h3>Rows axis (labels on right)</h3>
+        <div class="lp-grid four">
+          <label class="lp-field"><span>Parameter</span><select id="tg-row-axis"></select></label>
+          <label class="lp-field"><span>Min</span><input id="tg-row-min" type="number" step="any" inputmode="decimal"></label>
+          <label class="lp-field"><span>Max</span><input id="tg-row-max" type="number" step="any" inputmode="decimal"></label>
+          <label class="lp-field"><span>Steps</span><input id="tg-row-steps" type="number" min="1" max="15" step="1"></label>
+        </div>
+        <label class="lp-field"><span>Values (comma separated)</span><input id="tg-row-values" type="text" autocomplete="off"></label>
+      </div>
+
+      <div class="tg-group">
+        <h3>Columns axis (labels on top)</h3>
+        <div class="lp-grid four">
+          <label class="lp-field"><span>Parameter</span><select id="tg-col-axis"></select></label>
+          <label class="lp-field"><span>Min</span><input id="tg-col-min" type="number" step="any" inputmode="decimal"></label>
+          <label class="lp-field"><span>Max</span><input id="tg-col-max" type="number" step="any" inputmode="decimal"></label>
+          <label class="lp-field"><span>Steps</span><input id="tg-col-steps" type="number" min="1" max="15" step="1"></label>
+        </div>
+        <label class="lp-field"><span>Values (comma separated)</span><input id="tg-col-values" type="text" autocomplete="off"></label>
+      </div>
+
+      <div class="tg-group">
+        <h3>Base settings (for non-swept parameters)</h3>
+        <div class="lp-grid">
+          <label class="lp-field"><span>Power (%)</span><input id="tg-power" type="number" min="1" max="100" step="1" inputmode="decimal"></label>
+          <label class="lp-field"><span>Speed (mm/s)</span><input id="tg-speed" type="number" min="10" max="20000" step="50" inputmode="decimal"></label>
+          <label class="lp-field"><span>Freq (kHz)</span><input id="tg-freq" type="number" min="1" max="4000" step="1" inputmode="decimal"></label>
+          <label class="lp-field"><span>Spacing (mm)</span><input id="tg-spacing" type="number" min="0.005" max="2" step="0.005" inputmode="decimal"></label>
+          <label class="lp-field"><span>Angle (°)</span><input id="tg-angle" type="number" min="-180" max="180" step="5" inputmode="decimal"></label>
+        </div>
+        <div class="lp-toggles">
+          <button type="button" id="tg-cross" class="toggle-pill" aria-pressed="false">Cross-hatch (+90°)</button>
+        </div>
+      </div>
+
+      <div class="tg-group">
+        <h3>Layout on work area</h3>
+        <div class="lp-grid two">
+          <label class="lp-field"><span>Cell size (mm)</span><input id="tg-cell" type="number" min="1" max="30" step="0.5" inputmode="decimal"></label>
+          <label class="lp-field"><span>Gap (mm)</span><input id="tg-gap" type="number" min="0.5" max="10" step="0.5" inputmode="decimal"></label>
+        </div>
+        <div class="lp-toggles">
+          <button type="button" id="tg-autocenter" class="toggle-pill" aria-pressed="true">Auto-center in engrave area</button>
+        </div>
+        <div id="tg-origin-row" class="lp-grid two" hidden>
+          <label class="lp-field"><span>Origin X (mm)</span><input id="tg-ox" type="number" step="0.5" inputmode="decimal"></label>
+          <label class="lp-field"><span>Origin Y (mm)</span><input id="tg-oy" type="number" step="0.5" inputmode="decimal"></label>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="page-setup" class="setup-stack" hidden>
+    <section id="presets-card" class="card setup">
+      <div class="section-head">
+        <h2>Material presets</h2>
+        <button type="button" id="preset-new-btn" class="small primary">+ New preset</button>
+      </div>
+      <p class="note">Built-in presets start from <code>station.toml</code> defaults and can be edited directly (with one-click Reset back to defaults). Edits and custom presets are saved on the Pi across all devices.</p>
+      <ul id="presets-list" class="presets-list"></ul>
+    </section>
+    <section class="card setup">
+      <h2>Station setup</h2>
+      <p class="note">Read-only hardware and safety settings from <code>/etc/laser-station/station.toml</code>; restart <code>laser-station</code> and <code>laser-web</code> after editing over SSH.</p>
+      <div id="setup"></div>
+    </section>
+  </div>
+</main>
+<dialog id="preset-dialog" class="page-sheet preset-sheet" aria-labelledby="preset-dialog-title">
+  <div class="sheet-head">
+    <h3 id="preset-dialog-title">Save material preset</h3>
+    <button type="button" id="preset-close" class="icon-only quiet" aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
+  </div>
+  <div class="preset-form">
+    <div class="lp-grid two">
+      <label class="lp-field"><span>Preset name</span><input id="preset-name" type="text" maxlength="60" autocomplete="off" placeholder="e.g. Stainless Dark Mark"></label>
+      <label class="lp-field"><span>Surface preview</span><select id="preset-surface"></select></label>
+    </div>
+    <label class="lp-field"><span>Notes (lens, focus, finish)</span><input id="preset-note" type="text" maxlength="200" autocomplete="off" placeholder="Optional note"></label>
+    <label class="preset-check">
+      <input id="preset-calibrated" type="checkbox">
+      <span class="preset-check-body">
+        <strong>Verified on my laser</strong>
+        <span class="preset-check-hint">Unchecked presets show a "Suggested" badge as a reminder to run a quick Test Grid on your own material first.</span>
+      </span>
+    </label>
+    <div id="preset-passes" class="laser-passes"></div>
+    <div class="laser-actions">
+      <button type="button" id="preset-add-pass" class="small">+ Add pass</button>
+    </div>
+    <p id="preset-error" class="preset-error" role="alert"></p>
+    <div class="confirm-actions">
+      <button type="button" id="preset-cancel">Cancel</button>
+      <button type="button" id="preset-save" class="primary">Save preset</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="designs-sheet" class="page-sheet" aria-labelledby="designs-title">
+  <div class="sheet-head">
+    <h3 id="designs-title">Designs</h3>
+    <button type="button" id="designs-close" class="icon-only quiet" aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
+  </div>
+  <div class="save-row">
+    <label class="field">Save this design <input id="save-name" type="text" maxlength="80" autocomplete="off" enterkeyhint="done"></label>
+    <button type="button" id="save-go" class="primary"><span class="icon i-bookmark" aria-hidden="true"></span><span>Save</span></button>
+  </div>
+  <p id="designs-note" class="sheet-hint designs-note" role="status"></p>
+  <ol id="design-list" class="saved"></ol>
+  <p id="designs-empty" class="sheet-hint" hidden>Nothing saved yet. Designs you save are kept on the Pi, for every phone and laptop.</p>
+</dialog>
+<dialog id="confirm" class="page-sheet confirm" aria-labelledby="confirm-text">
+  <p id="confirm-text" class="confirm-text"></p>
+  <div class="confirm-actions">
+    <button type="button" id="confirm-keep">Keep</button>
+    <button type="button" id="confirm-yes" class="primary">Replace</button>
+  </div>
+</dialog>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<footer><span id="version"></span></footer>
+</body>
+</html>

@@ -1,0 +1,9 @@
+# Installed by deploy/bootstrap.sh as /etc/udev/rules.d/70-laser-station.rules.
+
+# The laser's controller (BJJCZ, USB vendor 9588, any product id): only the
+# station's user may open it. Not the web service, not the login user.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="9588", OWNER="laser", GROUP="laser", MODE="0600"
+
+# The Pi's own green lamp: let the station's user drive it. The station uses it
+# to show its state until real lamps are wired.
+SUBSYSTEM=="leds", KERNEL=="ACT", ACTION=="add", RUN+="/bin/sh -c 'chgrp laser /sys%p/brightness /sys%p/trigger && chmod 0664 /sys%p/brightness /sys%p/trigger'"

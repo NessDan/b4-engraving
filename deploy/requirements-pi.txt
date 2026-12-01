@@ -1,0 +1,13 @@
+# Pure-Python packages the Pi installs with pip, because Debian 13 has them only at older
+# versions than the code is tested with. bootstrap.sh installs them into /usr/local with
+# --require-hashes --no-deps --only-binary=:all:, so pip takes exactly these files, pulls in
+# nothing else and runs none of their code while installing. Keep each version equal to the
+# one in station/requirements-dev.txt (station/tests/web/test_web_deploy.py checks it).
+#
+# svgelements: the web page's converter (geometry/normalize.py) reads SVG with it. Debian 13
+# has 1.7.2; normalize and its tests need 1.9.6 or later. The hash is its wheel's on PyPI
+# (svgelements-1.9.6-py2.py3-none-any.whl, 137,856 bytes, uploaded 2023-08-17, MIT licence).
+# The wheel also installs a top-level package named "test" (docs/research/01-galvoplotter.md,
+# C19); nothing here imports one.
+svgelements==1.9.6 \
+    --hash=sha256:8a5cf2cc066d98e713d5b875b1d6e5eeb9b92e855e835ebd7caab2713ae1dcad
