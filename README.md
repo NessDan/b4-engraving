@@ -10,7 +10,7 @@
 Design artwork from any phone or laptop on your local network, preview the exact hatched burn pass in your browser, tune live red-light alignment on the fly, and fire safely from the physical foot pedal at the machine — with **no Windows PC and no EZCAD2 required** after initial commissioning.
 
 <p align="center">
-  <img src="docs/images/burn-preview.gif" alt="Animated simulated burn preview sweeping across Black anodized aluminium" width="440" />
+  <img src="docs/images/studio-editor.gif" alt="Interactive design workflow in the browser studio: typing and curving Cinzel text, framing with an outline circle, adding a mountain stamp, sketching freehand, inspecting layers, switching to Gold anodized, and previewing exact laser paths" width="480" />
 </p>
 
 > [!CAUTION]
@@ -29,13 +29,18 @@ Design artwork from any phone or laptop on your local network, preview the exact
 
 ### Browser Studio & Machine Guide
 
-Design directly in the browser on your phone, tablet, or desktop — add straight or curved text, geometric shapes, stamps and fill patterns, freehand sketches, or colour-filtered SVG imports — then queue straight to the Raspberry Pi.
+Design directly in the browser on your phone, tablet, or desktop — add straight or curved text, geometric shapes, stamps and fill patterns, freehand sketches, or colour-filtered SVG imports — then verify the exact burn paths and queue straight to the Raspberry Pi.
 
 ![Engrave workspace with B4 STATION artwork, 4-step machine checklist, and queued job](docs/images/engrave-workspace.png)
 
+- **Built-in vector studio:** 11 bundled OFL font families plus single-stroke lettering, live text-on-arc curving, 8 filled or stroked geometric shapes with exact-mm sizing and snapping, 32 stamps plus area pattern fills, freehand pen sketching, colour-filtered SVG imports, and a reorderable layer stack with undo/redo.
 - **Exact burn preview:** Before queuing, the station's geometry engine converts, hatches, and verifies the exact vector paths the laser will run, then animates the simulated burn pass (and tracks live progress while engraving).
 - **Zero-fire web UI:** The browser can design, preview, queue, cancel, and follow jobs, **never** arm or fire the laser.
 - **Shared design library:** Save and reopen multi-layer designs stored directly on the Pi across all devices on your LAN.
+
+<p align="center">
+  <img src="docs/images/burn-preview.gif" alt="Animated simulated burn preview sweeping across Black anodized aluminium" width="420" />
+</p>
 
 ### Multi-Pass Laser Physics & Live Red Preview Tuning
 
