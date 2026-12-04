@@ -290,6 +290,19 @@ class JigCalibration:
     """Area of the FACE that may be engraved (min_x, min_y, max_x, max_y)."""
 
 
+@dataclass(frozen=True)
+class LensSpec:
+    """One calibrated F-theta lens profile from ``station.toml`` (``[lenses.<name>]``)."""
+
+    name: str
+    display_name: str
+    focal_distance_mm: float
+    field: FieldCalibration
+    jig: JigCalibration
+    note: str = ""
+    cor_label: str = "none"
+
+
 # ------------------------------------------------------------------------------- jobs
 
 

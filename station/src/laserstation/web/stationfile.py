@@ -74,15 +74,41 @@ class MaterialInfo:
 
 
 @dataclass(frozen=True)
+class LensInfo:
+    name: str
+    display_name: str
+    focal_distance_mm: float
+    field_size_mm: float
+    scale_x: float
+    scale_y: float
+    swap_xy: bool
+    flip_x: bool
+    flip_y: bool
+    window_mm: Bounds
+    red_offset_mm: tuple[float, float]
+    red_scale: tuple[float, float]
+    cor_label: str
+    cor_sha256: str | None
+    face_width_mm: float
+    face_height_mm: float
+    centre_mm: tuple[float, float]
+    rotation_deg: float
+    engrave_window_mm: Bounds
+    note: str = ""
+
+
+@dataclass(frozen=True)
 class StationSettings:
     station_id: str = ""
     mode: str = UNKNOWN
     commissioned: bool | None = None
+    allow_no_correction: bool = False
     mark_button: str = UNKNOWN
     replays_by_itself: str = UNKNOWN
     pedal_known: bool = False
     correction: str = UNKNOWN
     """"none", or the correction file's name (not its folder)."""
+    cor_sha256: str | None = None
     face_mm: tuple[float, float] = (90.0, 90.0)
     engrave_window_mm: Bounds = (1.0, 1.0, 89.0, 89.0)
     jig_centre_mm: tuple[float, float] = (0.0, 0.0)
@@ -98,21 +124,27 @@ class StationSettings:
     auto_arm: bool = False
     auto_preview: bool = False
     materials: tuple[MaterialInfo, ...] = ()
+    lenses: tuple[LensInfo, ...] = ()
     read_at: str = ""
     error: str | None = None
 
     def material(self, name: str) -> MaterialInfo | None:
         return next((m for m in self.materials if m.name == name), None)
 
+    def lens(self, name: str) -> LensInfo | None:
+        return next((item for item in self.lenses if item.name == name), None)
+
     def to_json(self) -> dict[str, object]:
         return {
             "station_id": self.station_id,
             "mode": self.mode,
             "commissioned": self.commissioned,
+            "allow_no_correction": self.allow_no_correction,
             "mark_button": self.mark_button,
             "replays_by_itself": self.replays_by_itself,
             "pedal_known": self.pedal_known,
             "correction": self.correction,
+            "cor_sha256": self.cor_sha256,
             "face_mm": list(self.face_mm),
             "engrave_window_mm": list(self.engrave_window_mm),
             "jig_centre_mm": list(self.jig_centre_mm),
@@ -127,6 +159,7 @@ class StationSettings:
             "auto_arm": self.auto_arm,
             "auto_preview": self.auto_preview,
             "materials": [_material_json(m) for m in self.materials],
+            "lenses": [_lens_json(item) for item in self.lenses],
             "read_at": self.read_at,
             "error": self.error,
         }
@@ -138,10 +171,12 @@ class StationSettings:
             station_id=str(data["station_id"]),
             mode=str(data["mode"]),
             commissioned=data["commissioned"],  # type: ignore[arg-type]
+            allow_no_correction=bool(data.get("allow_no_correction", False)),
             mark_button=str(data["mark_button"]),
             replays_by_itself=str(data["replays_by_itself"]),
             pedal_known=bool(data["pedal_known"]),
             correction=str(data["correction"]),
+            cor_sha256=data.get("cor_sha256") if isinstance(data.get("cor_sha256"), str) else None,
             face_mm=tuple(data["face_mm"]),  # type: ignore[arg-type]
             engrave_window_mm=tuple(data["engrave_window_mm"]),  # type: ignore[arg-type]
             jig_centre_mm=tuple(data["jig_centre_mm"]),  # type: ignore[arg-type]
@@ -156,6 +191,7 @@ class StationSettings:
             auto_arm=bool(data.get("auto_arm", False)),
             auto_preview=bool(data.get("auto_preview", False)),
             materials=tuple(_material_from_json(m) for m in data["materials"]),  # type: ignore[attr-defined]
+            lenses=tuple(_lens_from_json(item) for item in data.get("lenses", ())),  # type: ignore[attr-defined]
             read_at=str(data["read_at"]),
             error=data["error"],  # type: ignore[arg-type]
         )
@@ -224,15 +260,20 @@ def _settings(document: Mapping[str, object], read_at: str) -> StationSettings:
         correction = Path(cor_file).name
     else:
         correction = UNKNOWN
+    raw_sha = field_table.get("cor_sha256")
+    cor_sha256 = raw_sha if isinstance(raw_sha, str) and raw_sha != "none" else None
     commissioned = document.get("commissioned")
+    allow_no_cor = document.get("allow_no_correction")
     return StationSettings(
         station_id=_text(document.get("station_id"), ""),
         mode=_text(document.get("mode"), UNKNOWN),
         commissioned=commissioned if isinstance(commissioned, bool) else None,
+        allow_no_correction=allow_no_cor if isinstance(allow_no_cor, bool) else False,
         mark_button=_text(document.get("mark_button"), UNKNOWN),
         replays_by_itself=_text(document.get("replays_by_itself"), UNKNOWN),
         pedal_known=all(key in controller and controller[key] != UNKNOWN for key in _PEDAL_KEYS),
         correction=correction,
+        cor_sha256=cor_sha256,
         face_mm=(
             _positive(jig.get("face_width_mm"), defaults.face_mm[0]),
             _positive(jig.get("face_height_mm"), defaults.face_mm[1]),
@@ -261,6 +302,11 @@ def _settings(document: Mapping[str, object], read_at: str) -> StationSettings:
             material
             for name, table in _table(document, "materials").items()
             if (material := _material(name, table)) is not None
+        ),
+        lenses=tuple(
+            lens
+            for name, table in _table(document, "lenses").items()
+            if (lens := _lens(name, table)) is not None
         ),
         read_at=read_at,
     )
@@ -379,4 +425,108 @@ def _material_from_json(data: Mapping[str, object]) -> MaterialInfo:
         lamp=str(data["lamp"]),
         led_rgb=(rgb[0], rgb[1], rgb[2]),
         passes=tuple(PassInfo(**p) for p in data["passes"]),  # type: ignore[attr-defined]
+    )
+
+
+def _lens(name: str, table: object) -> LensInfo | None:
+    if not _MATERIAL.fullmatch(name) or not isinstance(table, dict):
+        return None
+    display_name = table.get("display_name")
+    if not isinstance(display_name, str) or not display_name.strip():
+        return None
+    field_size = _positive(table.get("field_size_mm"), math.nan)
+    face_w = _positive(table.get("face_width_mm"), math.nan)
+    face_h = _positive(table.get("face_height_mm"), math.nan)
+    if any(math.isnan(v) for v in (field_size, face_w, face_h)):
+        return None
+    half = field_size / 2.0
+    win = _numbers(table.get("window_mm"), (-half, -half, half, half))
+    eng = _numbers(table.get("engrave_window_mm"), (1.0, 1.0, face_w - 1.0, face_h - 1.0))
+    centre = _numbers(table.get("centre_mm"), (0.0, 0.0))
+    red_off = _numbers(table.get("red_offset_mm"), (0.0, 0.0))
+    red_sc = _numbers(table.get("red_scale"), (1.0, 1.0))
+    cor_file = table.get("cor_file")
+    cor_label = (
+        "none"
+        if cor_file == "none" or not isinstance(cor_file, str) or not cor_file
+        else Path(cor_file).name
+    )
+    raw_sha = table.get("cor_sha256")
+    cor_sha = raw_sha if isinstance(raw_sha, str) and raw_sha != "none" else None
+    return LensInfo(
+        name=name,
+        display_name=display_name.strip(),
+        focal_distance_mm=_positive(table.get("focal_distance_mm"), 203.0),
+        field_size_mm=field_size,
+        scale_x=_positive(table.get("scale_x"), 1.0),
+        scale_y=_positive(table.get("scale_y"), 1.0),
+        swap_xy=bool(table.get("swap_xy", True)),
+        flip_x=bool(table.get("flip_x", False)),
+        flip_y=bool(table.get("flip_y", False)),
+        window_mm=(win[0], win[1], win[2], win[3]),
+        red_offset_mm=(red_off[0], red_off[1]),
+        red_scale=(red_sc[0], red_sc[1]),
+        cor_label=cor_label,
+        cor_sha256=cor_sha,
+        face_width_mm=face_w,
+        face_height_mm=face_h,
+        centre_mm=(centre[0], centre[1]),
+        rotation_deg=_number(table.get("rotation_deg"), 0.0),
+        engrave_window_mm=(eng[0], eng[1], eng[2], eng[3]),
+        note=_text(table.get("note"), ""),
+    )
+
+
+def _lens_json(lens: LensInfo) -> dict[str, object]:
+    return {
+        "name": lens.name,
+        "display_name": lens.display_name,
+        "focal_distance_mm": lens.focal_distance_mm,
+        "field_size_mm": lens.field_size_mm,
+        "scale_x": lens.scale_x,
+        "scale_y": lens.scale_y,
+        "swap_xy": lens.swap_xy,
+        "flip_x": lens.flip_x,
+        "flip_y": lens.flip_y,
+        "window_mm": list(lens.window_mm),
+        "red_offset_mm": list(lens.red_offset_mm),
+        "red_scale": list(lens.red_scale),
+        "cor_label": lens.cor_label,
+        "cor_sha256": lens.cor_sha256,
+        "face_width_mm": lens.face_width_mm,
+        "face_height_mm": lens.face_height_mm,
+        "centre_mm": list(lens.centre_mm),
+        "rotation_deg": lens.rotation_deg,
+        "engrave_window_mm": list(lens.engrave_window_mm),
+        "note": lens.note,
+    }
+
+
+def _lens_from_json(data: Mapping[str, object]) -> LensInfo:
+    win = tuple(float(v) for v in data["window_mm"])  # type: ignore[union-attr]
+    eng = tuple(float(v) for v in data["engrave_window_mm"])  # type: ignore[union-attr]
+    centre = tuple(float(v) for v in data["centre_mm"])  # type: ignore[union-attr]
+    red_off = tuple(float(v) for v in data["red_offset_mm"])  # type: ignore[union-attr]
+    red_sc = tuple(float(v) for v in data["red_scale"])  # type: ignore[union-attr]
+    return LensInfo(
+        name=str(data["name"]),
+        display_name=str(data["display_name"]),
+        focal_distance_mm=float(data["focal_distance_mm"]),  # type: ignore[arg-type]
+        field_size_mm=float(data["field_size_mm"]),  # type: ignore[arg-type]
+        scale_x=float(data["scale_x"]),  # type: ignore[arg-type]
+        scale_y=float(data["scale_y"]),  # type: ignore[arg-type]
+        swap_xy=bool(data["swap_xy"]),
+        flip_x=bool(data["flip_x"]),
+        flip_y=bool(data["flip_y"]),
+        window_mm=(win[0], win[1], win[2], win[3]),
+        red_offset_mm=(red_off[0], red_off[1]),
+        red_scale=(red_sc[0], red_sc[1]),
+        cor_label=str(data.get("cor_label", "none")),
+        cor_sha256=data.get("cor_sha256") if isinstance(data.get("cor_sha256"), str) else None,
+        face_width_mm=float(data["face_width_mm"]),  # type: ignore[arg-type]
+        face_height_mm=float(data["face_height_mm"]),  # type: ignore[arg-type]
+        centre_mm=(centre[0], centre[1]),
+        rotation_deg=float(data["rotation_deg"]),  # type: ignore[arg-type]
+        engrave_window_mm=(eng[0], eng[1], eng[2], eng[3]),
+        note=str(data.get("note", "")),
     )

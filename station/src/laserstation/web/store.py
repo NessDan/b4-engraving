@@ -55,6 +55,8 @@ MAX_DESIGNS = 100
 """Saved designs kept: at most 1 MB each. A new one is refused while this many are kept."""
 MAX_PRESETS = 100
 """Custom material presets kept in the web store."""
+MAX_LENSES = 30
+"""Custom lens profiles kept in the web store."""
 OVERRIDE_PREFIX = "override-"
 """Row id prefix for user edits to built-in ``station.toml`` presets."""
 MAX_JOB_DESIGNS = 200
@@ -108,7 +110,26 @@ CREATE TABLE IF NOT EXISTS presets (
     passes TEXT NOT NULL,
     calibrated INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lenses (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    config TEXT NOT NULL,
+    updated_at TEXT NOT NULL);
 """
+
+
+@dataclass(frozen=True)
+class StoredLens:
+    id: str
+    name: str
+    display_name: str
+    config: dict[str, object]
+    updated_at: str
+
+    @property
+    def is_override(self) -> bool:
+        return self.id.startswith(OVERRIDE_PREFIX)
 
 
 @dataclass(frozen=True)
@@ -594,6 +615,104 @@ class WebStore:
             passes=tuple(json.loads(row[5])),
             calibrated=bool(row[6]),
             updated_at=str(row[7]),
+        )
+
+    # ----------------------------------------------------------------------- lenses
+
+    def active_lens_id(self) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key = 'active_lens_id'").fetchone()
+        return str(row[0]) if row is not None and row[0] else None
+
+    def set_active_lens_id(self, lens_id: str | None) -> None:
+        with self._lock:
+            if lens_id is None:
+                self._db.execute("DELETE FROM meta WHERE key = 'active_lens_id'")
+            else:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('active_lens_id', ?)",
+                    (lens_id,),
+                )
+
+    def list_lenses(self) -> list[StoredLens]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, name, display_name, config, updated_at FROM lenses "
+                "ORDER BY display_name COLLATE NOCASE, name"
+            ).fetchall()
+        return [self._lens(row) for row in rows]
+
+    def get_lens_by_name(self, name: str) -> StoredLens | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id, name, display_name, config, updated_at FROM lenses WHERE name = ?",
+                (name,),
+            ).fetchone()
+        return None if row is None else self._lens(row)
+
+    def upsert_lens(
+        self,
+        *,
+        name: str,
+        display_name: str,
+        config: dict[str, object],
+        updated_at: str,
+        is_override: bool,
+    ) -> StoredLens | None:
+        encoded = json.dumps(config, ensure_ascii=True, separators=(",", ":"))
+        with self._lock:
+            existing = self._db.execute("SELECT id FROM lenses WHERE name = ?", (name,)).fetchone()
+            if existing is not None:
+                lens_id = str(existing[0])
+                self._db.execute(
+                    "UPDATE lenses SET display_name = ?, config = ?, updated_at = ? WHERE name = ?",
+                    (display_name, encoded, updated_at, name),
+                )
+            else:
+                if not is_override:
+                    count = self._db.execute(
+                        "SELECT COUNT(*) FROM lenses WHERE id NOT LIKE ?",
+                        (f"{OVERRIDE_PREFIX}%",),
+                    ).fetchone()[0]
+                    if count >= MAX_LENSES:
+                        return None
+                lens_id = f"{OVERRIDE_PREFIX}{name}" if is_override else f"l{secrets.token_hex(8)}"
+                self._db.execute(
+                    "INSERT INTO lenses (id, name, display_name, config, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (lens_id, name, display_name, encoded, updated_at),
+                )
+        return StoredLens(
+            id=lens_id,
+            name=name,
+            display_name=display_name,
+            config=dict(config),
+            updated_at=updated_at,
+        )
+
+    def delete_lens_override(self, name: str) -> bool:
+        with self._lock:
+            cursor = self._db.execute(
+                "DELETE FROM lenses WHERE id = ?", (f"{OVERRIDE_PREFIX}{name}",)
+            )
+        return cursor.rowcount == 1
+
+    def delete_custom_lens(self, name: str) -> bool:
+        with self._lock:
+            cursor = self._db.execute(
+                "DELETE FROM lenses WHERE name = ? AND id NOT LIKE ?",
+                (name, f"{OVERRIDE_PREFIX}%"),
+            )
+        return cursor.rowcount == 1
+
+    @staticmethod
+    def _lens(row: tuple) -> StoredLens:
+        return StoredLens(
+            id=str(row[0]),
+            name=str(row[1]),
+            display_name=str(row[2]),
+            config=dict(json.loads(row[3])),
+            updated_at=str(row[4]),
         )
 
     # ------------------------------------------------------------------------- jobs

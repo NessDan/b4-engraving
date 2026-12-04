@@ -523,6 +523,7 @@ def test_the_page_refers_only_to_its_own_files_and_api() -> None:
         "pattern.js",
         "starters.js",
         "laser-controls.js",
+        "lens-controls.js",
         "testgrid.js",
         "app.js",
     ]

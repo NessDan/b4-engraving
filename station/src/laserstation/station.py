@@ -121,9 +121,10 @@ from laserstation.laserloop import (
     ArmedJob,
     LoopReport,
     LoopSnapshot,
+    load_correction,
 )
 from laserstation.laserloop import PEDAL_READ_SLOWLY as PEDAL_READ_SLOWLY_REPORT
-from laserstation.lmc.link import PEDAL_STILL_PRESSED, STALLED_BEFORE_START
+from laserstation.lmc.link import PEDAL_STILL_PRESSED, STALLED_BEFORE_START, check_stop_time
 from laserstation.lmc.verify import verify_mark, verify_preview
 from laserstation.model import (
     TERMINAL_JOB_STATES,
@@ -441,6 +442,7 @@ class Station:
         screen_healthy: Callable[[], bool] | None = None,
         screen_grace_s: float = SCREEN_GRACE_S,
         loop_clock: Callable[[], float] | None = None,
+        set_laser_field: Callable[[FieldCalibration], None] | None = None,
     ) -> None:
         """``display``: where this pass draws the screen, or None when the screen is fed from
         a thread of its own (``stationd.ScreenFeeder``, which reads ``status``); then nothing
@@ -466,7 +468,9 @@ class Station:
         One it made INTERRUPTED is shown as ``JOB_INTERRUPTED`` once the laser is on, until it
         is switched off, as an engraving interrupted in this run would be; until that
         switch-off nothing is armed."""
+        self._base_config = config
         self._config = config
+        self._set_laser_field = set_laser_field
         self._store = store
         self._spool = spool
         self._loop = loop
@@ -534,8 +538,11 @@ class Station:
         """Monotonic time before which automatic arming waits (after a job ends or refusal)."""
         self._preview_override: dict[str, object] | None = self._read_preview_override()
         """Live non-emitting red-preview settings from spool/state/preview.json."""
+        self._lens_override: dict[str, object] | None = None
+        """Active lens/galvo settings from spool/state/lens.json."""
         self._reprepare_current = False
-        """True when live red-preview settings changed and the current job should be rebuilt."""
+        """True when red-preview or lens settings changed and the current job should rebuild."""
+        self._sync_lens_settings(initial=True)
 
     # ------------------------------------------------------------------ public
 
@@ -883,6 +890,7 @@ class Station:
 
     def _spool_in(self) -> None:
         try:
+            self._sync_lens_settings()
             self._take_jobs()
             self._take_rejects()
             self._take_cancels()
@@ -1106,6 +1114,142 @@ class Station:
             self._spool.remove_event(event_id)
             self._spool.discard(path)
             self._take_inbox()
+
+    def _read_lens_override(self) -> dict[str, object] | None:
+        reader = getattr(self._spool, "read_lens_settings", None)
+        if reader is None:
+            return None
+        try:
+            return reader()
+        except OSError:
+            return None
+
+    def _resolve_lens_override(
+        self, override: dict[str, object] | None
+    ) -> tuple[FieldCalibration, JigCalibration]:
+        base = self._base_config
+        if override is None:
+            return base.field, base.jig
+        cor_source = str(override["cor_source"])
+        cor_sha = override["cor_sha256"]
+        cor_file: str | None
+        if cor_source == "none":
+            if base.mode == "hardware" and not base.allow_no_correction:
+                raise ConfigError(
+                    "Hardware mode requires a lens .cor correction file "
+                    "(allow_no_correction is false)."
+                )
+            cor_file = None
+            cor_sha = None
+        elif cor_source == "station":
+            if base.field.cor_file is None or base.field.cor_sha256 != cor_sha:
+                raise ConfigError("Lens .cor SHA-256 does not match station.toml.")
+            cor_file = base.field.cor_file
+        elif cor_source == "path":
+            lens_spec = base.lenses.get(str(override["lens_id"]))
+            if (
+                lens_spec is None
+                or lens_spec.field.cor_file is None
+                or lens_spec.field.cor_sha256 != cor_sha
+            ):
+                raise ConfigError(
+                    "Lens .cor path does not match any [lenses.*] entry in station.toml."
+                )
+            cor_file = lens_spec.field.cor_file
+        elif cor_source == "spool":
+            if not isinstance(cor_sha, str):
+                raise ConfigError("Spool lens .cor SHA-256 is missing.")
+            cor_file = str(self._spool.cor_blob_path(cor_sha))
+        else:
+            raise ConfigError(f"Unknown lens cor_source {cor_source!r}.")
+
+        win = override["window_mm"]
+        red_off = override["red_offset_mm"]
+        red_sc = override["red_scale"]
+        centre = override["centre_mm"]
+        eng = override["engrave_window_mm"]
+        new_field = FieldCalibration(
+            field_size_mm=float(override["field_size_mm"]),  # type: ignore[arg-type]
+            scale_x=float(override["scale_x"]),  # type: ignore[arg-type]
+            scale_y=float(override["scale_y"]),  # type: ignore[arg-type]
+            swap_xy=bool(override["swap_xy"]),
+            flip_x=bool(override["flip_x"]),
+            flip_y=bool(override["flip_y"]),
+            window_mm=(float(win[0]), float(win[1]), float(win[2]), float(win[3])),  # type: ignore[index]
+            red_offset_mm=(float(red_off[0]), float(red_off[1])),  # type: ignore[index]
+            red_scale=(float(red_sc[0]), float(red_sc[1])),  # type: ignore[index]
+            cor_file=cor_file,
+            cor_sha256=str(cor_sha) if isinstance(cor_sha, str) else None,
+        )
+        new_jig = JigCalibration(
+            face_width_mm=float(override["face_width_mm"]),  # type: ignore[arg-type]
+            face_height_mm=float(override["face_height_mm"]),  # type: ignore[arg-type]
+            centre_mm=(float(centre[0]), float(centre[1])),  # type: ignore[index]
+            rotation_deg=float(override["rotation_deg"]),  # type: ignore[arg-type]
+            engrave_window_mm=(float(eng[0]), float(eng[1]), float(eng[2]), float(eng[3])),  # type: ignore[index]
+        )
+        load_correction(new_field)
+        check_stop_time(base.controller, new_field)
+        check_calibration(new_jig, new_field)
+        return new_field, new_jig
+
+    def _sync_lens_settings(self, *, initial: bool = False) -> None:
+        """Apply live lens/galvo profile switches from ``spool/state/lens.json``.
+
+        Never interrupts HOLDING, RELEASING, STARTING, or ENGRAVING. Disarms any active
+        preview, resets the USB controller link so the new ``.cor`` table uploads fresh, and
+        re-prepares waiting jobs against the new lens bounds.
+        """
+        latest = self._read_lens_override()
+        if not initial and latest == self._lens_override:
+            return
+        if not initial and self._loop.snapshot.gate_state in (
+            S.HOLDING,
+            S.RELEASING,
+            S.STARTING,
+            S.ENGRAVING,
+        ):
+            return
+        try:
+            new_field, new_jig = self._resolve_lens_override(latest)
+        except (ConfigError, PlanError, ValueError, OSError) as exc:
+            _LOG.warning("Ignored lens settings update: %s", exc)
+            self._lens_override = latest
+            return
+        self._lens_override = latest
+        if new_field == self._config.field and new_jig == self._config.jig:
+            return
+        self._config = replace(self._config, field=new_field, jig=new_jig)
+        self._profile_limits = ProfileLimits(
+            face_width_mm=new_jig.face_width_mm,
+            face_height_mm=new_jig.face_height_mm,
+            engrave_window_mm=new_jig.engrave_window_mm,
+        )
+        if self._set_laser_field is not None:
+            self._set_laser_field(new_field)
+        label = latest["lens_id"] if latest is not None else "station.toml default"
+        _LOG.info(
+            "Active lens updated to %s (field %.1f mm, work area %.1fx%.1f mm).",
+            label,
+            new_field.field_size_mm,
+            new_jig.face_width_mm,
+            new_jig.face_height_mm,
+        )
+        if initial:
+            return
+        if self._preparation is not None:
+            self._reprepare_current = True
+        offer = self._offer
+        if offer is not None and offer.digest not in self._withdrawals:
+            self._withdrawals[offer.digest] = _Withdrawal(cancel=False, detail="")
+            self._loop.withdraw("Lens configuration changed.")
+        reset_link = getattr(self._loop, "reset_link", None)
+        if callable(reset_link):
+            reset_link("Lens configuration changed.")
+        if self._current is not None:
+            job = self._store.get_job(*self._current)
+            if job is not None and job.state in (JobState.READY, JobState.PREVIEWING):
+                self._reprepare_current = True
 
     def _read_preview_override(self) -> dict[str, object] | None:
         reader = getattr(self._spool, "read_preview_settings", None)

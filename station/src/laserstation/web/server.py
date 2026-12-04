@@ -26,6 +26,7 @@ so a script inside one never runs on this page's origin, and the page shows them
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import ipaddress
 import json
@@ -47,17 +48,32 @@ from typing import Protocol
 from urllib.parse import unquote, urlsplit
 
 from laserstation import __version__
-from laserstation.spool import INBOX, Spool, SpoolJob, check_passes, check_preview_settings
+from laserstation.spool import (
+    INBOX,
+    Spool,
+    SpoolJob,
+    check_lens_settings,
+    check_passes,
+    check_preview_settings,
+)
 from laserstation.web.auth import LoginThrottle, Sessions, host_allowed, origin_ok, verify_password
 from laserstation.web.runner import ChildError
 from laserstation.web.settings import WebConfig
-from laserstation.web.stationfile import MaterialInfo, PassInfo, StationSettings
-from laserstation.web.store import MAX_DESIGNS, MAX_PRESETS, Preset, WebJob, WebStore
+from laserstation.web.stationfile import LensInfo, MaterialInfo, PassInfo, StationSettings
+from laserstation.web.store import (
+    MAX_DESIGNS,
+    MAX_LENSES,
+    MAX_PRESETS,
+    Preset,
+    WebJob,
+    WebStore,
+)
 from laserstation.web.tracker import StationView
 
 MAX_REQUESTS = 32
 REQUEST_TIMEOUT_S = 30.0
 MAX_JSON_BYTES = 65_536
+MAX_COR_UPLOAD_BYTES = 131_072
 MAX_UPLOAD_BYTES = 5_000_000
 MAX_DESIGN_BYTES = 1_000_000
 """The editor's design as compact JSON, kept with a check or saved: at most this many bytes."""
@@ -137,6 +153,13 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/setup"),
     ("GET", "/api/v1/preview-settings"),
     ("POST", "/api/v1/preview-settings"),
+    ("GET", "/api/v1/lenses"),
+    ("POST", "/api/v1/lenses/select"),
+    ("POST", "/api/v1/lenses"),
+    ("POST", "/api/v1/lenses/{lens}"),
+    ("POST", "/api/v1/lenses/{lens}/reset"),
+    ("POST", "/api/v1/lenses/{lens}/delete"),
+    ("POST", "/api/v1/lenses/{lens}/cor"),
     ("GET", "/api/v1/presets"),
     ("POST", "/api/v1/presets"),
     ("POST", "/api/v1/presets/builtin/{material}"),
@@ -171,6 +194,7 @@ _PATTERN_PARTS = {
     "{design}": r"(d[0-9a-f]{16})",
     "{preset}": r"(p[0-9a-f]{16})",
     "{material}": r"([a-z0-9][a-z0-9-]{0,39})",
+    "{lens}": r"([a-z0-9][a-z0-9-]{0,39})",
 }
 _PUBLIC = frozenset(
     {
@@ -229,7 +253,7 @@ class WebApp:
         self._store = store
         self._runner = runner
         self._spool = spool
-        self._settings = settings
+        self._raw_settings = settings
         self._sessions = sessions
         self._throttle = throttle
         self._view = view
@@ -277,13 +301,61 @@ class WebApp:
 
     # --------------------------------------------------------------------------- reading
 
+    def _settings(self) -> StationSettings:
+        base = self._raw_settings()
+        _, active, _ = self._merged_lenses(base)
+        if active is None:
+            return base
+        field = dict(base.field)
+        field.update(
+            {
+                "field_size_mm": active["field_size_mm"],
+                "scale_x": active["scale_x"],
+                "scale_y": active["scale_y"],
+                "swap_xy": active["swap_xy"],
+                "flip_x": active["flip_x"],
+                "flip_y": active["flip_y"],
+                "window_mm": list(active["window_mm"]),  # type: ignore[arg-type]
+                "red_offset_mm": list(active["red_offset_mm"]),  # type: ignore[arg-type]
+                "red_scale": list(active["red_scale"]),  # type: ignore[arg-type]
+            }
+        )
+        eng = active["engrave_window_mm"]
+        centre = active["centre_mm"]
+        return dataclasses.replace(
+            base,
+            correction=str(active["cor_label"]) or "none",
+            cor_sha256=active["cor_sha256"] if isinstance(active["cor_sha256"], str) else None,
+            face_mm=(float(active["face_width_mm"]), float(active["face_height_mm"])),  # type: ignore[arg-type]
+            engrave_window_mm=(float(eng[0]), float(eng[1]), float(eng[2]), float(eng[3])),  # type: ignore[index]
+            jig_centre_mm=(float(centre[0]), float(centre[1])),  # type: ignore[index]
+            jig_rotation_deg=float(active["rotation_deg"]),  # type: ignore[arg-type]
+            field=field,
+        )
+
     def status(self) -> dict[str, object]:
+        base = self._raw_settings()
+        _, active, default_id = self._merged_lenses(base)
         settings = self._settings()
         materials, presets_by_name = self._merged_materials(settings)
         jobs = self._store.jobs(100)
         newest_attempt: dict[str, int] = {}
         for job in jobs:
             newest_attempt.setdefault(job.job_id, job.attempt)
+        active_summary = (
+            {
+                "id": active["name"],
+                "display_name": active["display_name"],
+                "face_mm": [active["face_width_mm"], active["face_height_mm"]],
+                "field_size_mm": active["field_size_mm"],
+                "focal_distance_mm": active["focal_distance_mm"],
+                "cor_label": active["cor_label"],
+                "has_cor": active["cor_source"] != "none",
+                "is_default": active["name"] == default_id,
+            }
+            if active is not None
+            else None
+        )
         return {
             "version": __version__,
             "station": self._view().to_json(),
@@ -294,6 +366,7 @@ class WebApp:
                 "height_mm": settings.face_mm[1],
                 "window_mm": list(settings.engrave_window_mm),
             },
+            "active_lens": active_summary,
             "settings_error": settings.error,
             "preview_settings": self._preview_settings_payload(settings),
             "jobs": [
@@ -363,6 +436,478 @@ class WebApp:
             merged["tolerance_mm"],
         )
         return self._preview_settings_payload(settings)
+
+    # ------------------------------------------------------------------ lenses & galvo
+
+    def _builtin_lenses(self, base: StationSettings) -> tuple[list[dict[str, object]], str]:
+        """Built-in lens profiles from ``station.toml`` plus standard B4 110mm/200mm defaults."""
+        f = base.field
+        base_field_size = float(f.get("field_size_mm", 125.0))  # type: ignore[arg-type]
+        base_scale_x = float(f.get("scale_x", 1.0))  # type: ignore[arg-type]
+        base_scale_y = float(f.get("scale_y", 1.0))  # type: ignore[arg-type]
+        base_swap = bool(f.get("swap_xy", True))
+        base_flip_x = bool(f.get("flip_x", False))
+        base_flip_y = bool(f.get("flip_y", False))
+        raw_win = f.get("window_mm")
+        base_win = (
+            [float(v) for v in raw_win]
+            if isinstance(raw_win, list) and len(raw_win) == 4
+            else [
+                -base_field_size / 2.0,
+                -base_field_size / 2.0,
+                base_field_size / 2.0,
+                base_field_size / 2.0,
+            ]
+        )
+        raw_ro = f.get("red_offset_mm")
+        base_red_off = (
+            [float(v) for v in raw_ro]
+            if isinstance(raw_ro, list) and len(raw_ro) == 2
+            else [0.0, 0.0]
+        )
+        raw_rs = f.get("red_scale")
+        base_red_sc = (
+            [float(v) for v in raw_rs]
+            if isinstance(raw_rs, list) and len(raw_rs) == 2
+            else [1.0, 1.0]
+        )
+        base_has_cor = base.cor_sha256 is not None and base.correction not in (
+            "none",
+            "unknown",
+            "",
+        )
+
+        def _from_info(info: LensInfo) -> dict[str, object]:
+            has_cor = info.cor_sha256 is not None and info.cor_label not in ("none", "")
+            return {
+                "name": info.name,
+                "display_name": info.display_name,
+                "focal_distance_mm": info.focal_distance_mm,
+                "note": info.note,
+                "field_size_mm": info.field_size_mm,
+                "scale_x": info.scale_x,
+                "scale_y": info.scale_y,
+                "swap_xy": info.swap_xy,
+                "flip_x": info.flip_x,
+                "flip_y": info.flip_y,
+                "window_mm": list(info.window_mm),
+                "red_offset_mm": list(info.red_offset_mm),
+                "red_scale": list(info.red_scale),
+                "cor_source": "path" if has_cor else "none",
+                "cor_sha256": info.cor_sha256 if has_cor else None,
+                "cor_label": info.cor_label if has_cor else "none",
+                "face_width_mm": info.face_width_mm,
+                "face_height_mm": info.face_height_mm,
+                "centre_mm": list(info.centre_mm),
+                "rotation_deg": info.rotation_deg,
+                "engrave_window_mm": list(info.engrave_window_mm),
+                "builtin": True,
+                "edited": False,
+            }
+
+        builtins: dict[str, dict[str, object]] = {}
+        for info in base.lenses:
+            builtins[info.name] = _from_info(info)
+
+        default_id = "200mm" if base_field_size >= 190.0 else "110mm"
+        if "110mm" not in builtins:
+            is_base = default_id == "110mm"
+            builtins["110mm"] = {
+                "name": "110mm",
+                "display_name": "110 x 110 mm (Fine Detail)",
+                "focal_distance_mm": 203.0,
+                "note": (
+                    "Sharpest ~30 um spot for small text, QR codes, and anodized metal. "
+                    "3 red focus dots overlap at ~203 mm."
+                ),
+                "field_size_mm": base_field_size if is_base else 125.0,
+                "scale_x": base_scale_x if is_base else 1.0,
+                "scale_y": base_scale_y if is_base else 1.0,
+                "swap_xy": base_swap,
+                "flip_x": base_flip_x,
+                "flip_y": base_flip_y,
+                "window_mm": base_win if is_base else [-55.0, -55.0, 55.0, 55.0],
+                "red_offset_mm": base_red_off if is_base else [0.0, 0.0],
+                "red_scale": base_red_sc if is_base else [1.0, 1.0],
+                "cor_source": "station" if (is_base and base_has_cor) else "none",
+                "cor_sha256": base.cor_sha256 if (is_base and base_has_cor) else None,
+                "cor_label": base.correction if (is_base and base_has_cor) else "none",
+                "face_width_mm": base.face_mm[0] if is_base else 110.0,
+                "face_height_mm": base.face_mm[1] if is_base else 110.0,
+                "centre_mm": list(base.jig_centre_mm) if is_base else [0.0, 0.0],
+                "rotation_deg": base.jig_rotation_deg if is_base else 0.0,
+                "engrave_window_mm": (
+                    list(base.engrave_window_mm) if is_base else [1.0, 1.0, 109.0, 109.0]
+                ),
+                "builtin": True,
+                "edited": False,
+            }
+        if "200mm" not in builtins:
+            is_base = default_id == "200mm"
+            builtins["200mm"] = {
+                "name": "200mm",
+                "display_name": "200 x 200 mm (Large Format)",
+                "focal_distance_mm": 334.0,
+                "note": (
+                    "Large 200 x 200 mm (~7.8 in) field. Measure ~334 mm from head bottom to "
+                    "workpiece with a ruler (side focus dots are aimed for 110 mm only)."
+                ),
+                "field_size_mm": base_field_size if is_base else 225.0,
+                "scale_x": base_scale_x if is_base else 1.0,
+                "scale_y": base_scale_y if is_base else 1.0,
+                "swap_xy": base_swap,
+                "flip_x": base_flip_x,
+                "flip_y": base_flip_y,
+                "window_mm": base_win if is_base else [-100.0, -100.0, 100.0, 100.0],
+                "red_offset_mm": base_red_off if is_base else [-3.5, 3.0],
+                "red_scale": base_red_sc if is_base else [1.0, 1.0],
+                "cor_source": "station" if (is_base and base_has_cor) else "none",
+                "cor_sha256": base.cor_sha256 if (is_base and base_has_cor) else None,
+                "cor_label": base.correction if (is_base and base_has_cor) else "none",
+                "face_width_mm": base.face_mm[0] if is_base else 200.0,
+                "face_height_mm": base.face_mm[1] if is_base else 200.0,
+                "centre_mm": list(base.jig_centre_mm) if is_base else [0.0, 0.0],
+                "rotation_deg": base.jig_rotation_deg if is_base else 0.0,
+                "engrave_window_mm": (
+                    list(base.engrave_window_mm) if is_base else [2.0, 2.0, 198.0, 198.0]
+                ),
+                "builtin": True,
+                "edited": False,
+            }
+        ordered_names = list(builtins)
+        # Keep 110mm then 200mm first for clean UI presentation
+        front = [n for n in ("110mm", "200mm") if n in builtins]
+        rest = [n for n in ordered_names if n not in front]
+        return [builtins[n] for n in (*front, *rest)], default_id
+
+    def _merged_lenses(
+        self, base: StationSettings
+    ) -> tuple[list[dict[str, object]], dict[str, object] | None, str]:
+        builtins, default_id = self._builtin_lenses(base)
+        stored = self._store.list_lenses()
+        overrides = {item.name: item for item in stored if item.is_override}
+        customs = [item for item in stored if not item.is_override]
+        items: list[dict[str, object]] = []
+        for entry in builtins:
+            name = str(entry["name"])
+            ov = overrides.get(name)
+            if ov is not None:
+                merged = {**entry, **ov.config, "name": name, "display_name": ov.display_name}
+                merged["builtin"] = True
+                merged["edited"] = True
+                merged["updated_at"] = ov.updated_at
+                items.append(merged)
+            else:
+                items.append(entry)
+        for item in customs:
+            entry = {
+                **item.config,
+                "name": item.name,
+                "display_name": item.display_name,
+                "builtin": False,
+                "edited": False,
+                "updated_at": item.updated_at,
+            }
+            items.append(entry)
+        by_name = {str(item["name"]): item for item in items}
+        active_id = self._store.active_lens_id()
+        if active_id is None or active_id not in by_name:
+            spool_lens = self._spool.read_lens_settings()
+            if spool_lens is not None and str(spool_lens["lens_id"]) in by_name:
+                active_id = str(spool_lens["lens_id"])
+            else:
+                active_id = default_id
+        return items, by_name.get(active_id), default_id
+
+    def _lens_spool_payload(self, item: Mapping[str, object]) -> dict[str, object]:
+        return check_lens_settings(
+            {
+                "lens_id": item["name"],
+                "display_name": item["display_name"],
+                "focal_distance_mm": item["focal_distance_mm"],
+                "field_size_mm": item["field_size_mm"],
+                "scale_x": item["scale_x"],
+                "scale_y": item["scale_y"],
+                "swap_xy": item["swap_xy"],
+                "flip_x": item["flip_x"],
+                "flip_y": item["flip_y"],
+                "window_mm": item["window_mm"],
+                "red_offset_mm": item["red_offset_mm"],
+                "red_scale": item["red_scale"],
+                "cor_source": item["cor_source"],
+                "cor_sha256": item["cor_sha256"],
+                "cor_label": item.get("cor_label", "none"),
+                "face_width_mm": item["face_width_mm"],
+                "face_height_mm": item["face_height_mm"],
+                "centre_mm": item["centre_mm"],
+                "rotation_deg": item["rotation_deg"],
+                "engrave_window_mm": item["engrave_window_mm"],
+            }
+        )
+
+    def _lenses_payload(self, base: StationSettings) -> dict[str, object]:
+        items, active, default_id = self._merged_lenses(base)
+        active_id = str(active["name"]) if active is not None else default_id
+        hw_needs_cor = base.mode == "hardware" and not base.allow_no_correction
+        return {
+            "active_id": active_id,
+            "default_id": default_id,
+            "active": active,
+            "hardware_requires_cor": hw_needs_cor,
+            "lenses": items,
+        }
+
+    def lenses(self) -> dict[str, object]:
+        return self._lenses_payload(self._raw_settings())
+
+    def _require_lens_confirmation(
+        self, body: Mapping[str, object], target_face_width: float
+    ) -> None:
+        if body.get("confirmed_steps") != 3:
+            raise Refusal(
+                400,
+                "Complete all 3 lens and galvo safety confirmation steps before activating "
+                "this lens.",
+            )
+        typed = body.get("typed_width")
+        expected = round(target_face_width)
+        try:
+            parsed = round(float(str(typed).strip())) if typed is not None else None
+        except ValueError:
+            parsed = None
+        if parsed != expected:
+            raise Refusal(
+                400,
+                f"Type {expected} to confirm the {expected} mm work area width for this lens.",
+            )
+
+    def _write_active_lens_to_spool(
+        self, base: StationSettings, item: Mapping[str, object], default_id: str
+    ) -> None:
+        if (
+            base.mode == "hardware"
+            and not base.allow_no_correction
+            and item["cor_source"] == "none"
+        ):
+            raise Refusal(
+                409,
+                f'Lens "{item["display_name"]}" has no .cor correction file yet. Upload its .cor '
+                "file (such as jcz200.cor from your laser USB drive) before activating it in "
+                "hardware mode.",
+            )
+        if item["cor_source"] == "spool":
+            sha = item.get("cor_sha256")
+            if not isinstance(sha, str) or not self._spool.has_cor_blob(sha):
+                raise Refusal(
+                    409,
+                    "The uploaded .cor file for this lens is no longer in the spool. "
+                    "Upload it again.",
+                )
+        try:
+            payload = self._lens_spool_payload(item)
+        except ValueError as exc:
+            raise Refusal(400, str(exc)) from None
+        try:
+            if item["name"] == default_id and item.get("builtin") and not item.get("edited"):
+                self._spool.write_lens_settings(None)
+            else:
+                self._spool.write_lens_settings(payload)
+        except OSError:
+            raise Refusal(
+                503, "The spool folder could not be written, so the active lens did not change."
+            ) from None
+
+    def select_lens(self, body: Mapping[str, object]) -> dict[str, object]:
+        base = self._raw_settings()
+        items, _, default_id = self._merged_lenses(base)
+        target_id = body.get("lens")
+        if not isinstance(target_id, str):
+            raise Refusal(400, "Name the lens profile to activate.")
+        target = next((item for item in items if item["name"] == target_id), None)
+        if target is None:
+            raise Refusal(404, f'There is no lens profile named "{target_id}".')
+        self._require_lens_confirmation(body, float(target["face_width_mm"]))  # type: ignore[arg-type]
+        self._write_active_lens_to_spool(base, target, default_id)
+        self._store.set_active_lens_id(target_id)
+        _LOG.info(
+            "Active lens switched to %s (%s, %.0fx%.0f mm).",
+            target_id,
+            target["display_name"],
+            float(target["face_width_mm"]),  # type: ignore[arg-type]
+            float(target["face_height_mm"]),  # type: ignore[arg-type]
+        )
+        return self._lenses_payload(base)
+
+    def _parse_lens_body(
+        self,
+        body: Mapping[str, object],
+        *,
+        name: str,
+        existing: Mapping[str, object] | None,
+    ) -> tuple[str, dict[str, object]]:
+        display_name = (
+            _preset_display_name(body.get("display_name"))
+            if "display_name" in body or existing is None
+            else str(existing["display_name"])
+        )
+        note = (
+            _preset_note(body.get("note"))
+            if "note" in body
+            else str(existing.get("note", ""))
+            if existing is not None
+            else ""
+        )
+        src = existing or {}
+        candidate: dict[str, object] = {
+            "lens_id": name,
+            "display_name": display_name,
+            "focal_distance_mm": body.get("focal_distance_mm", src.get("focal_distance_mm", 203.0)),
+            "field_size_mm": body.get("field_size_mm", src.get("field_size_mm", 125.0)),
+            "scale_x": body.get("scale_x", src.get("scale_x", 1.0)),
+            "scale_y": body.get("scale_y", src.get("scale_y", 1.0)),
+            "swap_xy": body.get("swap_xy", src.get("swap_xy", True)),
+            "flip_x": body.get("flip_x", src.get("flip_x", False)),
+            "flip_y": body.get("flip_y", src.get("flip_y", False)),
+            "window_mm": body.get("window_mm", src.get("window_mm", [-55.0, -55.0, 55.0, 55.0])),
+            "red_offset_mm": body.get("red_offset_mm", src.get("red_offset_mm", [0.0, 0.0])),
+            "red_scale": body.get("red_scale", src.get("red_scale", [1.0, 1.0])),
+            "cor_source": src.get("cor_source", "none"),
+            "cor_sha256": src.get("cor_sha256"),
+            "cor_label": src.get("cor_label", "none"),
+            "face_width_mm": body.get("face_width_mm", src.get("face_width_mm", 110.0)),
+            "face_height_mm": body.get("face_height_mm", src.get("face_height_mm", 110.0)),
+            "centre_mm": body.get("centre_mm", src.get("centre_mm", [0.0, 0.0])),
+            "rotation_deg": body.get("rotation_deg", src.get("rotation_deg", 0.0)),
+            "engrave_window_mm": body.get(
+                "engrave_window_mm", src.get("engrave_window_mm", [1.0, 1.0, 109.0, 109.0])
+            ),
+        }
+        try:
+            checked = check_lens_settings(candidate)
+        except ValueError as exc:
+            raise Refusal(400, str(exc)) from None
+        config = {k: v for k, v in checked.items() if k not in ("lens_id", "display_name")}
+        config["note"] = note
+        return display_name, config
+
+    def create_lens(self, body: Mapping[str, object]) -> dict[str, object]:
+        base = self._raw_settings()
+        items, _, _ = self._merged_lenses(base)
+        display_name = _preset_display_name(body.get("display_name"))
+        raw_name = body.get("name")
+        slug = _preset_slug(raw_name if raw_name else display_name)
+        if any(item["name"] == slug for item in items):
+            raise Refusal(409, f'A lens profile named "{slug}" already exists.')
+        display_name, config = self._parse_lens_body(body, name=slug, existing=None)
+        saved = self._store.upsert_lens(
+            name=slug,
+            display_name=display_name,
+            config=config,
+            updated_at=_iso(self._wall()),
+            is_override=False,
+        )
+        if saved is None:
+            raise Refusal(409, f"The page keeps at most {MAX_LENSES} custom lens profiles.")
+        _LOG.info("Custom lens profile %s (%s) created.", slug, display_name)
+        return self._lenses_payload(base)
+
+    def update_lens(self, name: str, body: Mapping[str, object]) -> dict[str, object]:
+        base = self._raw_settings()
+        items, active, default_id = self._merged_lenses(base)
+        existing = next((item for item in items if item["name"] == name), None)
+        if existing is None:
+            raise Refusal(404, f'There is no lens profile named "{name}".')
+        display_name, config = self._parse_lens_body(body, name=name, existing=existing)
+        is_active = active is not None and active["name"] == name
+        if is_active:
+            self._require_lens_confirmation(body, float(config["face_width_mm"]))  # type: ignore[arg-type]
+        updated_entry = {
+            **existing,
+            **config,
+            "name": name,
+            "display_name": display_name,
+            "edited": bool(existing.get("builtin")),
+        }
+        if is_active:
+            self._write_active_lens_to_spool(base, updated_entry, default_id)
+        self._store.upsert_lens(
+            name=name,
+            display_name=display_name,
+            config=config,
+            updated_at=_iso(self._wall()),
+            is_override=bool(existing.get("builtin")),
+        )
+        _LOG.info("Lens profile %s (%s) updated.", name, display_name)
+        return self._lenses_payload(base)
+
+    def reset_lens(self, name: str, body: Mapping[str, object]) -> dict[str, object]:
+        base = self._raw_settings()
+        builtins, default_id = self._builtin_lenses(base)
+        builtin = next((item for item in builtins if item["name"] == name), None)
+        if builtin is None:
+            raise Refusal(404, f'There is no built-in lens named "{name}".')
+        _, active, _ = self._merged_lenses(base)
+        is_active = active is not None and active["name"] == name
+        if is_active:
+            self._require_lens_confirmation(body, float(builtin["face_width_mm"]))  # type: ignore[arg-type]
+            self._write_active_lens_to_spool(base, builtin, default_id)
+        self._store.delete_lens_override(name)
+        _LOG.info("Built-in lens %s reset to defaults.", name)
+        return self._lenses_payload(base)
+
+    def delete_lens(self, name: str) -> dict[str, object]:
+        base = self._raw_settings()
+        _, active, _ = self._merged_lenses(base)
+        if active is not None and active["name"] == name:
+            raise Refusal(409, "Switch to another lens before deleting the active lens profile.")
+        if not self._store.delete_custom_lens(name):
+            raise Refusal(404, "That custom lens profile was not found.")
+        _LOG.info("Custom lens profile %s deleted.", name)
+        return self._lenses_payload(base)
+
+    def upload_lens_cor(self, name: str, filename: str, data: bytes) -> dict[str, object]:
+        base = self._raw_settings()
+        items, active, default_id = self._merged_lenses(base)
+        existing = next((item for item in items if item["name"] == name), None)
+        if existing is None:
+            raise Refusal(404, f'There is no lens profile named "{name}".')
+        if not data:
+            raise Refusal(400, "The correction file is empty.")
+        try:
+            cor_info = self._spool.write_cor_blob(data)
+        except ValueError as exc:
+            raise Refusal(400, str(exc)) from None
+        except OSError:
+            raise Refusal(503, "The spool folder could not store the .cor file.") from None
+        label = Path(filename).name[:80] if filename else "lens.cor"
+        _, config = self._parse_lens_body({}, name=name, existing=existing)
+        config["cor_source"] = "spool"
+        config["cor_sha256"] = cor_info["sha256"]
+        config["cor_label"] = label
+        updated_entry = {
+            **existing,
+            **config,
+            "name": name,
+            "display_name": existing["display_name"],
+            "edited": bool(existing.get("builtin")),
+        }
+        if active is not None and active["name"] == name:
+            self._write_active_lens_to_spool(base, updated_entry, default_id)
+        self._store.upsert_lens(
+            name=name,
+            display_name=str(existing["display_name"]),
+            config=config,
+            updated_at=_iso(self._wall()),
+            is_override=bool(existing.get("builtin")),
+        )
+        _LOG.info(
+            "Uploaded .cor %s (%s, implied %.1f mm) for lens %s.",
+            label,
+            cor_info["layout"],
+            float(cor_info["implied_field_mm"]),  # type: ignore[arg-type]
+            name,
+        )
+        return {**self._lenses_payload(base), "cor": cor_info}
 
     def setup(self) -> dict[str, object]:
         try:
@@ -1375,6 +1920,23 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, app.preview_settings())
         elif pattern == "/api/v1/preview-settings":
             self._send_json(200, app.save_preview_settings(self._json_body()))
+        elif pattern == "/api/v1/lenses" and self.command != "POST":
+            self._send_json(200, app.lenses())
+        elif pattern == "/api/v1/lenses/select":
+            self._send_json(200, app.select_lens(self._json_body()))
+        elif pattern == "/api/v1/lenses":
+            self._send_json(200, app.create_lens(self._json_body()))
+        elif pattern == "/api/v1/lenses/{lens}/reset":
+            self._send_json(200, app.reset_lens(groups[0], self._json_body()))
+        elif pattern == "/api/v1/lenses/{lens}/delete":
+            self._json_body()
+            self._send_json(200, app.delete_lens(groups[0]))
+        elif pattern == "/api/v1/lenses/{lens}/cor":
+            name = _file_name(self.headers.get("X-Filename"))
+            body = self._body(MAX_COR_UPLOAD_BYTES)
+            self._send_json(200, app.upload_lens_cor(groups[0], name, body))
+        elif pattern == "/api/v1/lenses/{lens}":
+            self._send_json(200, app.update_lens(groups[0], self._json_body()))
         elif pattern == "/api/v1/presets" and self.command != "POST":
             self._send_json(200, app.presets())
         elif pattern == "/api/v1/presets":

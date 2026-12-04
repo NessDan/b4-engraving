@@ -309,6 +309,7 @@ function showTab(name) {
   $("page-setup").hidden = name !== "setup";
   if (name === "grid" && window.LaserTestGrid) window.LaserTestGrid.refresh();
   if (name === "setup") {
+    if (window.LaserLenses) window.LaserLenses.refresh();
     if (window.LaserControls) window.LaserControls.renderPresetsManager();
     loadSetup();
   }
@@ -380,8 +381,27 @@ function render(data) {
   state.jobs = data.jobs;
   if (Object.keys(state.limits).length) rough.limits = state.limits;
   if (window.LaserControls) window.LaserControls.setContext({ limits: state.limits, materials: state.materials });
+  if (window.LaserLenses) {
+    window.LaserLenses.init({
+      api,
+      toast,
+      askConfirm,
+      onLensChanged: async () => {
+        await poll(true);
+        if (state.tab === "setup") loadSetup();
+      },
+      onOpenLensSetup: () => {
+        showTab("setup");
+        const card = $("lenses-card");
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+      },
+    });
+  }
   if (window.LaserTestGrid) {
     window.LaserTestGrid.setContext({ face: state.face, limits: state.limits, materials: state.materials });
+  }
+  if (data.active_lens && window.LaserLenses) {
+    window.LaserLenses.updateActivePill(data.active_lens);
   }
   applyFace();
   renderJobs(data.jobs);
@@ -3322,6 +3342,22 @@ async function start() {
       },
       paintPart,
       paletteFor: LaserPalette.forMaterial,
+    });
+  }
+  if (window.LaserLenses) {
+    window.LaserLenses.init({
+      api,
+      toast,
+      askConfirm,
+      onLensChanged: async () => {
+        await poll(true);
+        if (state.tab === "setup") loadSetup();
+      },
+      onOpenLensSetup: () => {
+        showTab("setup");
+        const card = $("lenses-card");
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+      },
     });
   }
   if (window.LaserTestGrid) {

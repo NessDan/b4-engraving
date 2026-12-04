@@ -55,6 +55,7 @@ import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
@@ -65,6 +66,7 @@ from laserstation.model import (
     FieldCalibration,
     JigCalibration,
     LaserParams,
+    LensSpec,
     MarkLimits,
     MaterialProfile,
     PassSpec,
@@ -273,6 +275,8 @@ class StationConfig:
     indicator: IndicatorSettings
     display: DisplaySettings
     buttons: ButtonSettings
+    lenses: Mapping[str, LensSpec] = dataclass_field(default_factory=lambda: MappingProxyType({}))
+    """Optional named lens profiles from ``[lenses.<id>]``, read-only."""
 
     @property
     def journal_path(self) -> Path:
@@ -327,6 +331,12 @@ def station_config_from_dict(document: Mapping[str, object], *, source: str) -> 
     indicator = _indicator(top.table("indicator"))
     display = _display(top.table("display"))
     buttons = _buttons(top.table("buttons"))
+    top_keys = top.keys()
+    lenses = (
+        _lenses(top.table("lenses"), controller, stall_limit_s, planner, source)
+        if "lenses" in top_keys
+        else MappingProxyType({})
+    )
     top.done()
     _check_shared_pins(indicator, display, buttons, source)
 
@@ -367,6 +377,7 @@ def station_config_from_dict(document: Mapping[str, object], *, source: str) -> 
         indicator=indicator,
         display=display,
         buttons=buttons,
+        lenses=lenses,
     )
 
 
@@ -813,6 +824,102 @@ def _jig(t: _Table, field: FieldCalibration, planner: ModuleType) -> JigCalibrat
     except PlanError as exc:
         raise _located(exc, f"in [jig] of {t.source}") from exc
     return jig
+
+
+def _lenses(
+    table: _Table,
+    controller: ControllerSettings,
+    stall_limit_s: float,
+    planner: ModuleType,
+    source: str,
+) -> Mapping[str, LensSpec]:
+    """Optional ``[lenses.<name>]`` calibrated lens profiles."""
+    result: dict[str, LensSpec] = {}
+    lens_names = table.keys()
+    for name in lens_names:
+        if not _MATERIAL.fullmatch(name):
+            raise table.fail(name, "must be 1 to 40 lowercase letters, digits or hyphens")
+        sub = table.table(name)
+        sub_keys = sub.keys()
+        display_name = sub.text("display_name", _PLAIN_40, "must be 1 to 40 printable characters")
+        focal = sub.number("focal_distance_mm", low=50.0, high=1000.0)
+        note = (
+            sub.text("note", _PLAIN_500, "must be at most 500 printable characters")
+            if "note" in sub_keys
+            else ""
+        )
+        size = sub.number("field_size_mm", low=50, high=400)
+        scale_x = sub.number("scale_x", low=0.5, high=2.0)
+        scale_y = sub.number("scale_y", low=0.5, high=2.0)
+        swap_xy = sub.boolean("swap_xy")
+        flip_x = sub.boolean("flip_x")
+        flip_y = sub.boolean("flip_y")
+        half = size / 2
+        window = sub.numbers("window_mm", 4, low=-half, high=half)
+        if not (window[0] < window[2] and window[1] < window[3]):
+            raise sub.fail("window_mm", "must have minimums below maximums")
+        red_offset = sub.numbers("red_offset_mm", 2, low=-20, high=20)
+        red_scale = sub.numbers("red_scale", 2, low=0.5, high=2.0)
+        cor_file = sub.path_or_none("cor_file")
+        cor_sha256 = sub.text_or_none(
+            "cor_sha256", _HEX64, 'must be 64 lowercase hex characters (a SHA-256), or "none"'
+        )
+        if cor_file is not None and cor_sha256 is None:
+            raise sub.fail("cor_sha256", "must be set when cor_file is set")
+        if cor_file is None and cor_sha256 is not None:
+            raise sub.fail("cor_file", "must be set when cor_sha256 is set")
+        if cor_file is not None and _file_sha256(sub, cor_file) != cor_sha256:
+            raise sub.fail("cor_sha256", f"is not the SHA-256 of {cor_file}")
+        lens_field = FieldCalibration(
+            field_size_mm=size,
+            scale_x=scale_x,
+            scale_y=scale_y,
+            swap_xy=swap_xy,
+            flip_x=flip_x,
+            flip_y=flip_y,
+            window_mm=window,  # type: ignore[arg-type]
+            red_offset_mm=red_offset,  # type: ignore[arg-type]
+            red_scale=red_scale,  # type: ignore[arg-type]
+            cor_file=cor_file,
+            cor_sha256=cor_sha256,
+        )
+        _check_link_limits(controller, lens_field, stall_limit_s, source)
+        width = sub.number("face_width_mm", above=0, high=size)
+        height = sub.number("face_height_mm", above=0, high=size)
+        centre = sub.numbers("centre_mm", 2)
+        rotation = sub.number("rotation_deg", low=-360, high=360)
+        engrave_win = sub.numbers("engrave_window_mm", 4, low=0)
+        sub.done()
+        if not (
+            engrave_win[0] < engrave_win[2] <= width and engrave_win[1] < engrave_win[3] <= height
+        ):
+            raise sub.fail(
+                "engrave_window_mm", f"must lie inside the {width:g} x {height:g} mm face"
+            )
+        if not (window[0] <= centre[0] <= window[2] and window[1] <= centre[1] <= window[3]):
+            raise sub.fail("centre_mm", "must lie inside window_mm")
+        lens_jig = JigCalibration(
+            face_width_mm=width,
+            face_height_mm=height,
+            centre_mm=centre,  # type: ignore[arg-type]
+            rotation_deg=rotation,
+            engrave_window_mm=engrave_win,  # type: ignore[arg-type]
+        )
+        try:
+            planner.check_calibration(lens_jig, lens_field)
+        except PlanError as exc:
+            raise _located(exc, f"in [lenses.{name}] of {source}") from exc
+        result[name] = LensSpec(
+            name=name,
+            display_name=display_name,
+            focal_distance_mm=focal,
+            field=lens_field,
+            jig=lens_jig,
+            note=note,
+            cor_label="none" if cor_file is None else Path(cor_file).name,
+        )
+    table.done()
+    return MappingProxyType(result)
 
 
 def _plan_limits(t: _Table, planner: ModuleType) -> PlanLimits:

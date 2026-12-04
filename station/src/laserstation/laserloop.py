@@ -341,7 +341,12 @@ class _JournalMessage:
     request: int
 
 
-_Message = _OfferMessage | _WithdrawMessage | _JournalMessage
+@dataclass(frozen=True)
+class _ResetLinkMessage:
+    reason: str
+
+
+_Message = _OfferMessage | _WithdrawMessage | _JournalMessage | _ResetLinkMessage
 
 
 class _ActionFailed(Exception):
@@ -465,6 +470,10 @@ class LaserLoop:
 
     def withdraw(self, reason: str) -> None:
         self._inbox.put(_WithdrawMessage(reason))
+
+    def reset_link(self, reason: str) -> None:
+        """Close any idle/armed/previewing link so the next open reloads field and .cor."""
+        self._inbox.put(_ResetLinkMessage(reason))
 
     def journal_result(self, job_digest: str, ok: bool, request: int) -> None:
         """The supervisor's answer to journal request number ``request``. Only the answer to
@@ -733,8 +742,31 @@ class LaserLoop:
                 self._take_offer(message.armed, message.origin)
             elif isinstance(message, _WithdrawMessage):
                 self._feed(Withdraw(self._clock(), message.reason))
+            elif isinstance(message, _ResetLinkMessage):
+                self._take_reset_link(message.reason)
             else:
                 self._take_journal_answer(message)
+
+    def _take_reset_link(self, reason: str) -> None:
+        """Disconnect an idle/armed/previewing link so the next open reloads field and .cor."""
+        if self._gate.state in (
+            GateState.HOLDING,
+            GateState.RELEASING,
+            GateState.STARTING,
+            GateState.ENGRAVING,
+        ):
+            return
+        if self._link is None:
+            return
+        _LOG.info("Resetting laser link: %s", reason)
+        now = self._clock()
+        self._feed(Detached(now))
+        _close_quietly(self._link)
+        self._link = None
+        self._armed = None
+        self._absent_first = None
+        self._absent_last = None
+        self._next_open_at = now + 0.5
 
     def _take_journal_answer(self, message: _JournalMessage) -> None:
         """A journal answer counts only for the hold whose request it answers. An answer to

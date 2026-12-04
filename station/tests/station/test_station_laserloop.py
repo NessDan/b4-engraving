@@ -2016,7 +2016,9 @@ def test_auto_preview_survives_slow_prepare_without_false_stall(origin: str) -> 
     Python: entering PREVIEW via auto_preview must stay in PREVIEW on the next turn instead of
     immediately stopping as 'stalled'."""
     rig = Rig(gate=GateConfig(warmup_s=3.0, auto_arm=True, auto_preview=True, max_tick_gap_s=0.5))
-    rig.attach()
+    rig.run(6.0)
+    rig.switch_on()
+    rig.run_until("attached", 2.0)
     if origin == "local":
         # Move from IDLE to SPENT so local offer exercises SPENT -> PREVIEW too.
         rig.run(rig.loop._gate._cfg.arm_window_s + 0.2)
@@ -2026,11 +2028,12 @@ def test_auto_preview_survives_slow_prepare_without_false_stall(origin: str) -> 
 
     def slow_prepare(*args: object, **kwargs: object) -> None:
         real_prepare(*args, **kwargs)  # type: ignore[arg-type]
-        rig.clock.advance(0.65)  # slower than max_tick_gap_s (0.5 s), like Pi 4 verification
+        rig.clock.sleep(0.65)  # slower than max_tick_gap_s (0.5 s), like Pi 4 verification
 
     link.prepare = slow_prepare  # type: ignore[method-assign]
     rig.loop.offer(rig.armed, origin)  # type: ignore[arg-type]
-    rig.step()
+    rig.loop.step()
+    rig.collect()
     assert rig.gate_state is GateState.PREVIEW
     assert rig.last("preview_on") is not None
 
@@ -2039,3 +2042,30 @@ def test_auto_preview_survives_slow_prepare_without_false_stall(origin: str) -> 
     assert rig.gate_state is GateState.PREVIEW
     assert rig.last("preview_off") is None
     assert link.mode is LinkMode.PREVIEW
+
+
+def test_reset_link_reconnects_fresh_when_idle_and_ignores_engraving() -> None:
+    """``reset_link`` cleanly drops and re-opens the USB link when idle/armed/previewing so
+    a new lens .cor table uploads fresh, and refuses to interrupt an active engraving."""
+    rig = Rig()
+    rig.run(6.0)
+    rig.switch_on()
+    rig.run_until("attached", 2.0)
+    assert len(rig.links) == 1
+
+    rig.loop.reset_link("lens switched")
+    detached = rig.run_until("detached", 1.0)
+    assert detached.gate_state is GateState.OFFLINE
+    reattached = rig.run_until("attached", 2.0)
+    assert reattached.fresh is False
+    assert len(rig.links) == 2
+
+    # Never drop the link while engraving: the mark finishes without detaching.
+    eng_rig = Rig()
+    eng_rig.engraving()
+    links_before = len(eng_rig.links)
+    eng_rig.loop.reset_link("lens switched")
+    eng_rig.run_until("done", 3.0)
+    assert eng_rig.last("detached") is None
+    assert eng_rig.last("done") is not None
+    assert len(eng_rig.links) == links_before

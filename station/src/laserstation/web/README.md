@@ -11,7 +11,7 @@ This is the web page of an open, generic Raspberry Pi station for the ComMarker 
 **Safety** (the repo's `AGENTS.md`, rules 1–5):
 - Only the foot pedal at the machine fires. No route starts, arms, frames or fires, in any mode, the demo included. A test reads every route in `ROUTES` (`server.py`) and fails on the words arm, fire, start, pedal, frame, laser, power and red. It reads only the paths, so keeping the rule is up to you.
 - Per-job passes, custom material presets, and web test grids are validated against the station's configurable `[plan_limits]` and calibrated field/engrave window on both preview (`web/child.py`) and station intake (`station.py` + `lmc/verify.py`). Local-only `dark_trial` grids are never accepted through the spool.
-- The page writes to the station only through `spool.py`'s own writers: `write_job`, `write_cancel`, `write_preview_settings`, and `write_ack` for its own `web-` jobs, only after the event is in its own database (`tracker.py`). It deletes nothing outside its own state file and never opens the station's journal, `/var/lib/laser-station` or the command table.
+- The page writes to the station only through `spool.py`'s own writers: `write_job`, `write_cancel`, `write_preview_settings`, `write_cor_blob`, `write_lens_settings`, and `write_ack` for its own `web-` jobs, only after the event is in its own database (`tracker.py`). It deletes nothing outside its own state file and never opens the station's journal, `/var/lib/laser-station` or the command table.
 - Its systemd unit ([`deploy/laser-web.service`](../../../../deploy/laser-web.service)) gives it no devices, hides the station's database, and drops traffic from outside the home network (Tailscale's range is allowed). `test_web_unit.py` keeps the file honest.
 
 **The process boundary:**
@@ -53,11 +53,12 @@ The page (`static/`; plain HTML, CSS and JavaScript, no libraries, no build step
 
 | File | What it is |
 |---|---|
-| `index.html` | The 3-tab page (`Engrave`, `Test Grid`, `Presets & Setup`). Loads `font.js`, `stamps.js`, `editor.js`, `pattern.js`, `starters.js`, `laser-controls.js`, `testgrid.js`, then `app.js`; a test pins that order |
+| `index.html` | The 3-tab page (`Engrave`, `Test Grid`, `Presets & Setup`). Loads `font.js`, `stamps.js`, `editor.js`, `pattern.js`, `starters.js`, `laser-controls.js`, `testgrid.js`, `lens-controls.js`, then `app.js`; a test pins that order |
 | `app.css` | The look: light and dark tokens, responsive phone-first layout, icons as CSS masks |
 | `app.js` | The page shell: 1.5 s polling, station card (including Button B re-arm guidance), job cards with settings summaries, materials, sheets, preview, queue, saved designs, setup tables |
 | `laser-controls.js` | `LaserControls`: per-job multi-pass stack editor (fill/outline, power, speed, freq, spacing, angle chips, cross-hatch, bidirectional, repeats), live energy physics & warnings, and Material Presets CRUD dialog |
 | `testgrid.js` | `LaserTestGrid`: visual 2-axis test grid builder with 4 quick templates, interactive SVG dose heatmap & cell inspector, auto-centering, verified stroke-font preview, and direct queueing |
+| `lens-controls.js` | `LaserLenses`: web-editable F-theta lens & galvo field profiles, `.cor` correction file upload, active-lens header pill, and mandatory 3-step back-to-back safety confirmation wizard |
 | `editor.js` | `LaserEditor`: the editor on the work area, and `compose`, which turns a design into the one SVG the server converts |
 | `font.js` | `LaserFont`: a TrueType reader that turns text into outlines, and the single-stroke Line letters |
 | `stamps.js` | `LaserStamps`: 32 stamps in three groups |

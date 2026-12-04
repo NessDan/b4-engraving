@@ -294,6 +294,9 @@ def _run(  # noqa: PLR0917
         # M1: the lift fires only while the screen shows LIFT (None: no screen configured).
         screen_shows_lift=screen.shows_lift if screen is not None else None,
     )
+    set_laser_field = (
+        simulator.set_field if simulator is not None else getattr(make_link, "set_field", None)
+    )
     station = Station(
         config,
         store=store,
@@ -310,6 +313,7 @@ def _run(  # noqa: PLR0917
         screen_test=screen.show_test_pattern if screen is not None else None,
         screen_healthy=screen.healthy if screen is not None else None,
         loop_clock=clock,
+        set_laser_field=set_laser_field,
     )
     # The screen reads the laser loop's own snapshot on the loop's clock (2026-11-18).
     view.attach(station, requests=requests, clock=clock)
@@ -1669,20 +1673,29 @@ def usb_link_maker(config: StationConfig, *, usb_core: Any = None) -> MakeLink:
     """A SafeLink over a new ``UsbTransport`` for each time the controller appears."""
 
     mask = _pedal_check_mask(config)
+    lock = threading.Lock()
+    state = {"field": config.field}
+
+    def set_field(new_field: FieldCalibration) -> None:
+        with lock:
+            state["field"] = new_field
 
     def make_link(redeem: Redeem) -> SafeLink:
-        cor = load_correction(config.field)
+        with lock:
+            active_field = state["field"]
+        cor = load_correction(active_field)
         timeout_ms = min(config.controller.usb_timeout_ms, MAX_TIMEOUT_MS)
         transport = UsbTransport(timeout_ms=timeout_ms, usb_core=usb_core)
         return SafeLink(
             transport,
             config.controller,
-            config.field,
+            active_field,
             cor=cor,
             redeem=redeem,
             pedal_check_mask=mask,
         )
 
+    make_link.set_field = set_field  # type: ignore[attr-defined]
     return make_link
 
 
@@ -1784,17 +1797,23 @@ class SimulatedLaser:
         with self._lock:
             return self._sim is not None
 
+    def set_field(self, field: FieldCalibration) -> None:
+        """Swap the active lens field used on the next ``SafeLink.open()``."""
+        with self._lock:
+            self._field = field
+
     def make_link(self, redeem: Redeem) -> SafeLink:
         with self._lock:
             sim = self._sim
+            active_field = self._field
         if sim is None:
             raise ControllerNotFound("No laser controller is on USB.")
-        cor = load_correction(self._field)
+        cor = load_correction(active_field)
         transport = _WallClockTransport(self, sim)
         return SafeLink(
             transport,
             self._settings,
-            self._field,
+            active_field,
             cor=cor,
             redeem=redeem,
             clock=self.now,

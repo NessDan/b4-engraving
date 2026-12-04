@@ -100,6 +100,7 @@ Windows
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -108,6 +109,7 @@ import re
 import secrets
 import shutil
 import stat
+import struct
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -127,6 +129,8 @@ STATE = "state"
 FOLDERS = (INBOX, CANCEL, REJECTS, ACKS, OUTBOX, STATE)
 STATUS_NAME = "status.json"
 PREVIEW_NAME = "preview.json"
+LENS_NAME = "lens.json"
+COR_PREFIX = "cor-"
 
 MAX_JOB_FILE_BYTES = 1_500_000
 MAX_ARTWORK_BYTES = 1_000_000
@@ -136,6 +140,16 @@ MAX_REJECT_FILE_BYTES = 4_096
 MAX_EVENT_FILE_BYTES = 16_384
 MAX_STATUS_FILE_BYTES = 262_144
 MAX_PREVIEW_FILE_BYTES = 4_096
+MAX_LENS_FILE_BYTES = 16_384
+_COR_ENTRIES = 4225
+_COR_FLOAT_LABEL = "LMC1COR_1.0".encode("utf-16-le")
+_COR_INT_LABEL = b"JCZ_COR_2_1"
+_COR_FLOAT_BYTES = 68_128
+_COR_INT_BYTES = 33_840
+_COR_SCALE = struct.Struct("<d")
+_COR_FLOAT_PAIR = struct.Struct("<dd")
+_COR_INT_PAIR = struct.Struct("<ii")
+_COR_MAX_OFFSET = 0x7FFF
 JOBS_PER_TAKE = 20
 ENTRIES_PER_TAKE = 200
 REMOVALS_PER_CALL = 100
@@ -161,7 +175,37 @@ _REJECT_NAME = re.compile(rf"({_JOB_ID})\.({_ATTEMPT})\.reject\.json")
 _ACK_NAME = re.compile(rf"({_EVENT_ID})\.ack")
 _EVENT_NAME = re.compile(rf"({_EVENT_ID})\.event\.json")
 _STATUS_NAME = re.compile(re.escape(STATUS_NAME))
-_STATE_NAMES = re.compile(rf"(?:{re.escape(STATUS_NAME)}|{re.escape(PREVIEW_NAME)})")
+_COR_BLOB_NAME = re.compile(rf"{re.escape(COR_PREFIX)}([0-9a-f]{{64}})\.cor")
+_STATE_NAMES = re.compile(
+    rf"(?:{re.escape(STATUS_NAME)}|{re.escape(PREVIEW_NAME)}|{re.escape(LENS_NAME)}"
+    rf"|{re.escape(COR_PREFIX)}[0-9a-f]{{64}}\.cor)"
+)
+_LENS_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+_COR_SOURCES = frozenset({"station", "path", "spool", "none"})
+_LENS_KEYS = frozenset(
+    {
+        "lens_id",
+        "display_name",
+        "focal_distance_mm",
+        "field_size_mm",
+        "scale_x",
+        "scale_y",
+        "swap_xy",
+        "flip_x",
+        "flip_y",
+        "window_mm",
+        "red_offset_mm",
+        "red_scale",
+        "cor_source",
+        "cor_sha256",
+        "cor_label",
+        "face_width_mm",
+        "face_height_mm",
+        "centre_mm",
+        "rotation_deg",
+        "engrave_window_mm",
+    }
+)
 _INTAKE = {INBOX: _JOB_NAME, CANCEL: _CANCEL_NAME, REJECTS: _REJECT_NAME, ACKS: _ACK_NAME}
 
 _JOB_KEYS = (
@@ -400,6 +444,175 @@ def check_preview_settings(value: object) -> dict[str, object]:
             )
         out["tolerance_mm"] = tol
     return out
+
+
+def inspect_cor_bytes(data: bytes) -> dict[str, object]:
+    """Validate an EZCAD2 ``.cor`` binary table using stdlib only. Raises ValueError."""
+    if not isinstance(data, bytes | bytearray):
+        raise ValueError("The correction file must be raw bytes.")
+    raw = bytes(data)
+    if raw.startswith(_COR_INT_LABEL):
+        layout, expected_bytes, scale_off, table_off, pair = (
+            "int",
+            _COR_INT_BYTES,
+            0x1C,
+            0x24,
+            _COR_INT_PAIR,
+        )
+    elif raw.startswith(_COR_FLOAT_LABEL):
+        layout, expected_bytes, scale_off, table_off, pair = (
+            "float",
+            _COR_FLOAT_BYTES,
+            0x170,
+            0x210,
+            _COR_FLOAT_PAIR,
+        )
+    else:
+        raise ValueError(
+            "Not a recognized EZCAD2 .cor file (expected JCZ_COR_2_1 or LMC1COR_1.0 header)."
+        )
+    if len(raw) != expected_bytes:
+        raise ValueError(
+            f"The .cor file is {len(raw):,} bytes, but the {layout} layout must be exactly "
+            f"{expected_bytes:,} bytes."
+        )
+    (scale,) = _COR_SCALE.unpack_from(raw, scale_off)
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError("The .cor file header has an invalid scale.")
+    table = raw[table_off : table_off + _COR_ENTRIES * pair.size]
+    for dx, dy in pair.iter_unpack(table):
+        for offset in (dx, dy):
+            if not math.isfinite(offset):
+                raise ValueError("The .cor file contains a non-finite offset.")
+            if abs(round(offset)) > _COR_MAX_OFFSET:
+                raise ValueError("The .cor file contains an offset outside -32767..32767.")
+    return {
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "layout": layout,
+        "units_per_mm": float(scale),
+        "implied_field_mm": round(65536.0 / float(scale), 3),
+        "bytes": len(raw),
+    }
+
+
+def _finite_range(raw: object, name: str, low: float, high: float) -> float:
+    if type(raw) not in (int, float) or not math.isfinite(raw):  # type: ignore[arg-type]
+        raise ValueError(f"Lens {name} must be a finite number.")
+    value = float(raw)  # type: ignore[arg-type]
+    if not low <= value <= high:
+        raise ValueError(f"Lens {name} must be between {low:g} and {high:g}.")
+    return value
+
+
+def _num_list(raw: object, name: str, count: int, low: float, high: float) -> list[float]:
+    if not isinstance(raw, list | tuple) or len(raw) != count:
+        raise ValueError(f"Lens {name} must be a list of {count} numbers.")
+    return [_finite_range(item, name, low, high) for item in raw]
+
+
+def check_lens_settings(value: object) -> dict[str, object]:
+    """Validate and canonicalize active lens/galvo settings shared through ``state/lens.json``."""
+    if not isinstance(value, dict):
+        raise ValueError("Lens settings must be a JSON object.")
+    for key in value:
+        if key not in _LENS_KEYS:
+            raise ValueError(f'Lens settings have an unknown key "{key}".')
+    missing = [key for key in sorted(_LENS_KEYS) if key not in value]
+    if missing:
+        raise ValueError(f"Lens settings are missing {', '.join(missing)}.")
+
+    lens_id = value["lens_id"]
+    if not isinstance(lens_id, str) or not _LENS_ID_RE.fullmatch(lens_id):
+        raise ValueError("Lens id must be 1 to 40 lowercase letters, digits or hyphens.")
+    display_name = value["display_name"]
+    if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 80:
+        raise ValueError("Lens display_name must be 1 to 80 characters.")
+    if not _is_unicode_text(display_name, 80):
+        raise ValueError("Lens display_name must be printable text.")
+    focal_distance_mm = _finite_range(value["focal_distance_mm"], "focal_distance_mm", 50.0, 1000.0)
+    field_size_mm = _finite_range(value["field_size_mm"], "field_size_mm", 50.0, 400.0)
+    scale_x = _finite_range(value["scale_x"], "scale_x", 0.5, 2.0)
+    scale_y = _finite_range(value["scale_y"], "scale_y", 0.5, 2.0)
+    for flag in ("swap_xy", "flip_x", "flip_y"):
+        if type(value[flag]) is not bool:
+            raise ValueError(f"Lens {flag} must be true or false.")
+    half = field_size_mm / 2.0
+    window_mm = _num_list(value["window_mm"], "window_mm", 4, -half, half)
+    if not (window_mm[0] < window_mm[2] and window_mm[1] < window_mm[3]):
+        raise ValueError("Lens window_mm minimums must be below their maximums.")
+    red_offset_mm = _num_list(value["red_offset_mm"], "red_offset_mm", 2, -20.0, 20.0)
+    red_scale = _num_list(value["red_scale"], "red_scale", 2, 0.5, 2.0)
+
+    cor_source = value["cor_source"]
+    if not isinstance(cor_source, str) or cor_source not in _COR_SOURCES:
+        raise ValueError('Lens cor_source must be "station", "path", "spool" or "none".')
+    cor_sha256 = value["cor_sha256"]
+    if cor_source == "none":
+        if cor_sha256 is not None:
+            raise ValueError('Lens cor_sha256 must be null when cor_source is "none".')
+    elif not isinstance(cor_sha256, str) or not _SHA256_RE.fullmatch(cor_sha256):
+        raise ValueError("Lens cor_sha256 must be 64 lowercase hex characters.")
+    cor_label = value["cor_label"]
+    if not isinstance(cor_label, str) or not _is_unicode_text(cor_label, 80):
+        raise ValueError("Lens cor_label must be printable text of at most 80 characters.")
+
+    face_width_mm = _finite_range(value["face_width_mm"], "face_width_mm", 10.0, field_size_mm)
+    face_height_mm = _finite_range(value["face_height_mm"], "face_height_mm", 10.0, field_size_mm)
+    centre_mm = _num_list(value["centre_mm"], "centre_mm", 2, -half, half)
+    if not (
+        window_mm[0] <= centre_mm[0] <= window_mm[2]
+        and window_mm[1] <= centre_mm[1] <= window_mm[3]
+    ):
+        raise ValueError("Lens centre_mm must lie inside window_mm.")
+    rotation_deg = _finite_range(value["rotation_deg"], "rotation_deg", -360.0, 360.0)
+    engrave_window_mm = _num_list(
+        value["engrave_window_mm"],
+        "engrave_window_mm",
+        4,
+        0.0,
+        max(face_width_mm, face_height_mm),
+    )
+    ex0, ey0, ex1, ey1 = engrave_window_mm
+    if not (0.0 <= ex0 < ex1 <= face_width_mm and 0.0 <= ey0 < ey1 <= face_height_mm):
+        raise ValueError("Lens engrave_window_mm must lie inside the work area.")
+    rad = math.radians(rotation_deg)
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+    tol = 1e-6
+    for fx, fy in ((ex0, ey0), (ex1, ey0), (ex1, ey1), (ex0, ey1)):
+        dx = fx - face_width_mm / 2.0
+        dy = face_height_mm / 2.0 - fy
+        px = centre_mm[0] + dx * cos_a - dy * sin_a
+        py = centre_mm[1] + dx * sin_a + dy * cos_a
+        if not (
+            window_mm[0] - tol <= px <= window_mm[2] + tol
+            and window_mm[1] - tol <= py <= window_mm[3] + tol
+        ):
+            raise ValueError(
+                "The work area's engrave window reaches outside the lens's field window."
+            )
+
+    return {
+        "lens_id": lens_id,
+        "display_name": display_name.strip(),
+        "focal_distance_mm": focal_distance_mm,
+        "field_size_mm": field_size_mm,
+        "scale_x": scale_x,
+        "scale_y": scale_y,
+        "swap_xy": value["swap_xy"],
+        "flip_x": value["flip_x"],
+        "flip_y": value["flip_y"],
+        "window_mm": window_mm,
+        "red_offset_mm": red_offset_mm,
+        "red_scale": red_scale,
+        "cor_source": cor_source,
+        "cor_sha256": cor_sha256,
+        "cor_label": cor_label.strip(),
+        "face_width_mm": face_width_mm,
+        "face_height_mm": face_height_mm,
+        "centre_mm": centre_mm,
+        "rotation_deg": rotation_deg,
+        "engrave_window_mm": engrave_window_mm,
+    }
 
 
 def _check_job_fields(job: SpoolJob) -> None:
@@ -875,6 +1088,51 @@ class Spool:
             return None
         except (_Unusable, ValueError) as exc:
             _LOG.warning("Ignored the preview settings file: %s", exc)
+            return None
+
+    def cor_blob_path(self, sha256: str) -> Path:
+        """Path to an uploaded ``.cor`` table inside ``state/``."""
+        if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+            raise ValueError("The correction file SHA-256 must be 64 lowercase hex characters.")
+        return self._root / STATE / f"{COR_PREFIX}{sha256}.cor"
+
+    def has_cor_blob(self, sha256: str) -> bool:
+        path = self.cor_blob_path(sha256)
+        try:
+            return stat.S_ISREG(path.stat(follow_symlinks=False).st_mode)
+        except OSError:
+            return False
+
+    def write_cor_blob(self, data: bytes) -> dict[str, object]:
+        """Validate and atomically store an uploaded ``.cor`` table in ``state/``."""
+        info = inspect_cor_bytes(data)
+        name = f"{COR_PREFIX}{info['sha256']}.cor"
+        self._write(self._root / STATE, name, bytes(data), None, replace=True)
+        return info
+
+    def write_lens_settings(self, settings: dict[str, object] | None) -> None:
+        """Write or remove the active lens override in ``state/lens.json``."""
+        folder = self._root / STATE
+        if settings is None:
+            if _is_real_folder(folder):
+                self._remove_quietly(folder, LENS_NAME)
+            return
+        checked = check_lens_settings(settings)
+        data = _dumps(checked)
+        if len(data) > MAX_LENS_FILE_BYTES:
+            raise ValueError("The lens settings file is too large.")
+        self._write(folder, LENS_NAME, data, None, replace=True)
+
+    def read_lens_settings(self) -> dict[str, object] | None:
+        """The active lens override from ``state/lens.json``, or None."""
+        path = self._root / STATE / LENS_NAME
+        try:
+            raw = _loads(_read_regular(path, MAX_LENS_FILE_BYTES, "lens"), "lens")
+            return check_lens_settings(raw)
+        except FileNotFoundError:
+            return None
+        except (_Unusable, ValueError) as exc:
+            _LOG.warning("Ignored the lens settings file: %s", exc)
             return None
 
     # ------------------------------------------------------------------ station side

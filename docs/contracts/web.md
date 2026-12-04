@@ -18,6 +18,9 @@
 |---|---|---|
 | Writes | `Spool.write_job` | A job: id `web-YYYYMMDD-HHMMSS-` + 6 hex, attempt 1 (raised by "engrave again"), kind `order`, order ref `web`, a label of 1 to 80 printable ASCII characters, a material, and a profile file the child process has already passed through `parse_profile_svg` with the station's own face and window |
 | | `Spool.write_cancel` | A cancel for one of its own jobs that has not finished |
+| | `Spool.write_preview_settings` | Non-emitting live red-preview settings (`spool/state/preview.json`) |
+| | `Spool.write_cor_blob` | Content-addressed binary `.cor` lens correction file (`spool/state/cor-<sha256>.cor`) |
+| | `Spool.write_lens_settings` | Active lens & galvo field profile override (`spool/state/lens.json`) |
 | | `Spool.write_ack` | An acknowledgement, only for events of jobs whose id starts `web-`, and only after the event is in the page's own database |
 | Reads | `Spool.read_status` | The station's state in the device API's words, and `have`, every unfinished spool job with its state |
 | | `Spool.read_events` | The outbox, 200 events at a time |
@@ -70,6 +73,13 @@ Every route passes the Host check; every POST needs `X-Laserweb: 1` and the page
 | `POST /api/v1/logout` | Ends the session |
 | `GET /api/v1/status` | The station's view, the materials, the face, and the newest 100 jobs (each with `has_design`, never the design) |
 | `GET /api/v1/setup` | The station's settings and the page's, read-only |
+| `GET /api/v1/lenses` | Built-in and custom F-theta lens & galvo profiles, active lens id, and `.cor` status |
+| `POST /api/v1/lenses/select` | Activates a lens profile after 3-step confirmation (`confirmed_steps == 3` and `typed_width`) |
+| `POST /api/v1/lenses` | Creates a custom lens profile |
+| `POST /api/v1/lenses/{lens}` | Updates a lens profile (requires 3-step confirmation if it is the active lens) |
+| `POST /api/v1/lenses/{lens}/reset` | Resets an edited built-in lens profile back to defaults (requires 3-step confirmation if active) |
+| `POST /api/v1/lenses/{lens}/delete` | Deletes an inactive custom lens profile |
+| `POST /api/v1/lenses/{lens}/cor` | Uploads and validates a binary `.cor` correction file into `spool/state/cor-<sha256>.cor` |
 | `POST /api/v1/uploads` | Keeps an SVG (body up to 5,000,000 bytes) after the child inspected it: its size and colours |
 | `GET /api/v1/uploads/{upload}/original.svg` | The upload as sent, sandboxed |
 | `POST /api/v1/uploads/{upload}/check` | Converts an upload at a placement (the old form's route; the page no longer uses it) |

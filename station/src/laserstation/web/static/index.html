@@ -12,6 +12,7 @@
 <script src="/static/pattern.js" defer></script>
 <script src="/static/starters.js" defer></script>
 <script src="/static/laser-controls.js" defer></script>
+<script src="/static/lens-controls.js" defer></script>
 <script src="/static/testgrid.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
@@ -66,7 +67,10 @@
 
     <section id="new-job" class="card design" aria-labelledby="design-title">
       <div class="section-head">
-        <h2 id="design-title">Design</h2>
+        <div class="design-head-left">
+          <h2 id="design-title">Design</h2>
+          <button type="button" id="active-lens-pill" class="lens-pill" hidden title="Active lens profile"></button>
+        </div>
         <button type="button" id="designs-open" class="small" aria-haspopup="dialog" title="Saved designs, kept on the Pi"><span class="icon i-folder" aria-hidden="true"></span><span>Designs</span></button>
       </div>
 
@@ -491,6 +495,21 @@
   </div>
 
   <div id="page-setup" class="setup-stack" hidden>
+    <section id="lenses-card" class="card setup">
+      <div class="section-head">
+        <h2>Lenses &amp; Galvo Field</h2>
+        <button type="button" id="lens-new-btn" class="small primary">+ New lens</button>
+      </div>
+      <div class="lens-hazard-banner" role="note">
+        <div id="lenses-warn-icon" class="lens-hazard-icon" aria-hidden="true"></div>
+        <div class="lens-hazard-copy">
+          <strong>Physical lens must match active software profile.</strong>
+          <p>Switching lenses changes galvo mirror scale, work-area bounds, focal height, and the 4,225-point <code>.cor</code> distortion table. Always power off the laser before unscrewing a lens and re-adjust Z-height focus before framing or firing.</p>
+        </div>
+      </div>
+      <ul id="lenses-list" class="lenses-list"></ul>
+      <input id="lens-cor-file" type="file" accept=".cor" hidden>
+    </section>
     <section id="presets-card" class="card setup">
       <div class="section-head">
         <h2>Material presets</h2>
@@ -553,6 +572,60 @@
   <div class="confirm-actions">
     <button type="button" id="confirm-keep">Keep</button>
     <button type="button" id="confirm-yes" class="primary">Replace</button>
+  </div>
+</dialog>
+<dialog id="lens-edit-dialog" class="page-sheet lens-edit-sheet" aria-labelledby="lens-edit-title">
+  <div class="sheet-head">
+    <h3 id="lens-edit-title">Edit lens profile</h3>
+    <button type="button" id="lens-edit-close" class="icon-only quiet" aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
+  </div>
+  <div class="preset-form">
+    <div class="lp-grid two">
+      <label class="lp-field"><span>Lens name</span><input id="lens-ed-name" type="text" maxlength="60" autocomplete="off" placeholder="e.g. 200 x 200 mm (Large Format)"></label>
+      <label class="lp-field"><span>Focal height reminder (mm)</span><input id="lens-ed-focus" type="number" min="50" max="1000" step="1" inputmode="decimal"></label>
+    </div>
+    <div class="lp-grid four">
+      <label class="lp-field"><span>Work width (mm)</span><input id="lens-ed-face-w" type="number" min="10" max="400" step="1" inputmode="decimal"></label>
+      <label class="lp-field"><span>Work height (mm)</span><input id="lens-ed-face-h" type="number" min="10" max="400" step="1" inputmode="decimal"></label>
+      <label class="lp-field"><span>Edge margin (mm)</span><input id="lens-ed-margin" type="number" min="0" max="30" step="0.5" inputmode="decimal"></label>
+      <label class="lp-field"><span>Galvo field (mm)</span><input id="lens-ed-field" type="number" min="50" max="400" step="0.5" inputmode="decimal"></label>
+    </div>
+    <div class="lp-grid four">
+      <label class="lp-field"><span>Scale trim X</span><input id="lens-ed-scale-x" type="number" min="0.5" max="2" step="0.001" inputmode="decimal"></label>
+      <label class="lp-field"><span>Scale trim Y</span><input id="lens-ed-scale-y" type="number" min="0.5" max="2" step="0.001" inputmode="decimal"></label>
+      <label class="lp-field"><span>Red offset X (mm)</span><input id="lens-ed-red-x" type="number" min="-20" max="20" step="0.1" inputmode="decimal"></label>
+      <label class="lp-field"><span>Red offset Y (mm)</span><input id="lens-ed-red-y" type="number" min="-20" max="20" step="0.1" inputmode="decimal"></label>
+    </div>
+    <div class="lens-flag-row">
+      <label class="lens-flag"><input id="lens-ed-swap" type="checkbox"><span>Swap X/Y (Galvo 2 = X)</span></label>
+      <label class="lens-flag"><input id="lens-ed-flip-x" type="checkbox"><span>Flip X</span></label>
+      <label class="lens-flag"><input id="lens-ed-flip-y" type="checkbox"><span>Flip Y</span></label>
+    </div>
+    <label class="lp-field"><span>Notes (focus method, lens barrel marking)</span><input id="lens-ed-note" type="text" maxlength="200" autocomplete="off" placeholder="Optional note"></label>
+    <p id="lens-edit-error" class="preset-error" role="alert"></p>
+    <div class="confirm-actions">
+      <button type="button" id="lens-edit-cancel">Cancel</button>
+      <button type="button" id="lens-edit-save" class="primary">Save lens</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="lens-wizard-dialog" class="page-sheet lens-wiz-sheet" aria-labelledby="lens-wiz-title">
+  <div class="sheet-head">
+    <div id="lens-wiz-steps" class="wiz-steps" aria-label="Confirmation steps"></div>
+    <button type="button" id="lens-wiz-close" class="icon-only quiet" aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
+  </div>
+  <div class="wiz-hero">
+    <div id="lens-wiz-icon" class="wiz-icon-wrap" data-tone="danger"></div>
+    <h3 id="lens-wiz-title" class="wiz-title"></h3>
+  </div>
+  <div id="lens-wiz-body" class="wiz-body"></div>
+  <p id="lens-wiz-error" class="preset-error" role="alert"></p>
+  <div class="confirm-actions wiz-footer">
+    <button type="button" id="lens-wiz-cancel" class="quiet">Cancel</button>
+    <div class="wiz-nav">
+      <button type="button" id="lens-wiz-back" hidden>← Back</button>
+      <button type="button" id="lens-wiz-next" class="primary">Continue →</button>
+    </div>
   </div>
 </dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
