@@ -69,6 +69,7 @@ Dial in new anodized colours, bare metals, or lenses in minutes without manually
 
 - Built-in presets load from `station.toml` and can be customized, duplicated, marked **Verified** after test-grid calibration, or reset back to defaults with one click.
 - Custom presets persist on the Pi across all LAN devices; hardware and safety limits stay read-only in `/etc/laser-station/station.toml` (edited only over SSH).
+- **Optional passwordless mode & network status:** Choose passwordless access for a trusted home Wi-Fi or protect the studio with a password for shared networks and events — configurable during first-boot or captive-portal onboarding and anytime in **Presets & Setup → Studio Access & Network**. Either way, only the physical foot pedal at the machine can ever fire the laser.
 
 ### On-Machine Display & Two-Stage Foot-Pedal Interlock
 
@@ -81,6 +82,8 @@ The optional **Adafruit Mini PiTFT 1.14"** (or headless PNG/status screen) gives
 3. **Hold 2 s, Then Lift:** Holding the pedal counts down `2 -> 1` and transitions to `LIFT`. **Emission starts only on a clean release inside the release window** — so a failed switch that shorts closed never fires.
 4. **Engraving:** Displays live percentage and time remaining. **Any single pedal tap aborts immediately.**
 
+Pressing **Button A** cycles auxiliary pages (`job`, `how`, `wifi`, `about`) while idle, and live pedal or firing states always take over automatically. The **`wifi`** page shows a scannable Wi-Fi setup QR code automatically when idle and offline in hotspot mode, and displays `http://laser-pi.local`, the Pi's LAN IP, and a scannable studio URL QR code once connected.
+
 ---
 
 ## Defense-in-Depth Safety Architecture
@@ -89,7 +92,8 @@ The station separates untrusted web/SVG handling from USB laser control across s
 
 | Layer | Process / Module | Privilege & Safety Invariant |
 |---|---|---|
-| **Web UI (`laser-web`)** | `laserstation.web` (`laser-web` user) | LAN HTTP server with password auth and isolated child SVG converter. **Zero USB access, zero laser imports.** Cannot start, arm, or fire. |
+| **Web UI (`laser-web`)** | `laserstation.web` (`laserweb` user) | LAN HTTP server with optional password or passwordless access and isolated child SVG converter. **Zero USB access, zero laser imports.** Cannot start, arm, or fire. |
+| **Wi-Fi Setup (`laser-netsetup`)** | `laserstation.netsetup` | Auto-hotspot captive portal (`B4-Laser-Setup`) for zero-SSH Wi-Fi and one-step first-boot Studio Access onboarding when offline. **Zero USB or station DB access**; never overwrites existing Studio Access settings. |
 | **Spool Boundary** | `laserstation.spool` | Atomic file queue on disk between `laser-web` and `laser-station`. Jobs carry geometry and validated parameters, checked independently on the station side. |
 | **Station Daemon (`laser-station`)** | `laserstation.stationd` (`laser` user) | **Zero network access** (`IPAddressDeny=any`). Owns USB, the foot-pedal interlock state machine, Mini PiTFT display, and a sandboxed geometry/compile worker subprocess. |
 | **Pedal Interlock** | `laserstation.interlock` | Single-use `Permit` tokens minted only inside the state machine after warm-up, red-preview freshness, clean 2-second hold, and clean release (with screen-confirmed `LIFT`). |
@@ -132,8 +136,9 @@ Open **`http://127.0.0.1:8080`** in your browser — design, run the burn previe
 
 ### Deploying to a Raspberry Pi
 
-1. **Install & harden the Pi:** Follow [`deploy/README.md`](deploy/README.md) to run `deploy/bootstrap.sh` (installs apt/PyPI pinned deps, udev rules, and system users) and `deploy/install.sh` (installs the `laser-station` and `laser-web` systemd services, sets the web UI password, and verifies sandboxing with `deploy/check-sandbox.sh`).
-2. **Commission safely on real hardware:** Follow [`docs/commissioning.md`](docs/commissioning.md) **in order** — starting with an EZCAD2 capture on Windows (Part A) to extract your exact `.cor` lens table and controller parameters, then dry-run verification on the Pi with `laserctl doctor` (Part B), first low-energy marks & stop tests (Part C), test-grid material calibration (Part D), and your first web-queued job (Part E).
+1. **Install & harden the Pi:** Follow [`deploy/README.md`](deploy/README.md) to run `deploy/bootstrap.sh` (installs apt/PyPI pinned deps including `dnsmasq-base`, udev rules, and system users) and `deploy/install.sh` (installs the `laser-station`, `laser-web`, and `laser-netsetup` systemd services and verifies sandboxing with `deploy/check-sandbox.sh`).
+2. **Zero-SSH Wi-Fi & Studio Access onboarding:** On any new network (such as a new shop or event), `laser-netsetup.service` automatically opens the `B4-Laser-Setup` hotspot (`10.42.0.1`) when offline — scan the Mini PiTFT QR code or join `B4-Laser-Setup` for one-step Wi-Fi + Studio Access setup (passwordless for home Wi-Fi or password-protected for shared networks). When already on LAN, open `http://laser-pi.local` to choose Studio Access in the browser.
+3. **Commission safely on real hardware:** Follow [`docs/commissioning.md`](docs/commissioning.md) **in order** — starting with an EZCAD2 capture on Windows (Part A) to extract your exact `.cor` lens table and controller parameters, then dry-run verification on the Pi with `laserctl doctor` (Part B), first low-energy marks & stop tests (Part C), test-grid material calibration (Part D), and your first web-queued job (Part E).
 
 ---
 
@@ -147,12 +152,13 @@ b4-engraving/
 │   │   ├── interlock/      # Debounced foot-pedal monitor, hold-then-release gate, Permit tokens
 │   │   ├── geometry/       # Engraving Profile v1 SVG parser, hatcher, red-outline contour builder
 │   │   ├── jobs/           # Planner, test-grid generator, SQLite job store
-│   │   ├── ui/             # Mini PiTFT ST7789 driver, high-contrast status screens, button handler
+│   │   ├── netsetup/       # Auto-hotspot Wi-Fi captive portal daemon, nmcli backend, offline portal UI
+│   │   ├── ui/             # Mini PiTFT ST7789 driver, pure-Python QR & Wi-Fi screen, status screens, buttons
 │   │   ├── web/            # Self-hosted LAN web server, child SVG converter, zero-build JS/CSS editor
 │   │   ├── station.py      # Station coordinator, laser loop, live preview overrides
 │   │   ├── cli.py          # laserctl operator & doctor CLI
 │   │   └── webdemo.py      # Single-command simulated station + web studio demo
-│   ├── config/             # station.example.toml and web.example.toml
+│   ├── config/             # station.example.toml, web.example.toml, and netsetup.example.toml
 │   └── tests/              # Comprehensive unit, oracle, safety-property, and web UI test suite
 ├── deploy/                 # Pi bootstrap, atomic release installer, systemd units, sandbox checker
 └── docs/
@@ -184,7 +190,7 @@ pytest tests/web tests/interlock tests/station/test_station_config.py tests/lmc/
 pytest
 ```
 
-Frontend JS files in `station/src/laserstation/web/static/` have zero build step and can be syntax-checked directly with `node --check`.
+Frontend JS files in `station/src/laserstation/web/static/` and `station/src/laserstation/netsetup/static/` have zero build step and can be syntax-checked directly with `node --check`.
 
 ---
 
