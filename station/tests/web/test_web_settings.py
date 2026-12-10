@@ -37,9 +37,8 @@ def test_the_shipped_example_loads() -> None:
     assert config.require_password is True
 
 
-def test_an_unknown_key_is_refused_by_name() -> None:
-    with pytest.raises(ConfigError, match="start_button"):
-        web_config_from_dict({"start_button": True}, source="web.toml")
+def test_unknown_keys_are_ignored() -> None:
+    assert web_config_from_dict({"future_setting": True}, source="web.toml") == WebConfig()
 
 
 @pytest.mark.parametrize("port", [0, 65536, True, "80", 80.0])

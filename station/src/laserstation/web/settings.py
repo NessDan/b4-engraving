@@ -1,8 +1,8 @@
 """The web page's own configuration: ``web.toml``.
 
 Installed as ``/etc/laser-station/web.toml``; the example is ``station/config/web.example.toml``.
-A key that is missing takes its default. A key the page does not know, a value of the wrong
-type and a value out of range are each a ``ConfigError`` that names the key and the file.
+A key that is missing takes its default, and unknown keys are ignored. A value of the wrong
+type or out of range is a ``ConfigError`` that names the key and the file.
 
 The page listens on ``127.0.0.1`` unless the owner opens it to the home network. Without a
 password it may listen only on this machine: ``require_password = false`` is refused for any
@@ -67,10 +67,6 @@ def load_web_config(path: str | Path) -> WebConfig:
 
 def web_config_from_dict(document: Mapping[str, object], *, source: str) -> WebConfig:
     """Check a parsed ``web.toml``. ``source`` names the file in messages."""
-    known = {"listen", "port", "allowed_hosts", "require_password", *_PATH_KEYS}
-    for key in document:
-        if key not in known:
-            raise ConfigError(f"{key} in {source} is not a setting the web page knows.")
     defaults = WebConfig()
     listen = document.get("listen", defaults.listen)
     address = _address(listen, source)

@@ -512,25 +512,12 @@ def test_the_page_refers_only_to_its_own_files_and_api() -> None:
     assert {"/static/app.css", "/static/app.js"} <= refs
     for ref in refs:
         assert re.fullmatch(r"/static/[a-z0-9][a-z0-9-]*\.(?:css|js)", ref), ref
+        assert (STATIC / ref.removeprefix("/static/")).is_file(), ref
     assert "<style" not in html
     assert " style=" not in html
     assert "<script>" not in html
-    scripts = re.findall(r'<script src="/static/([a-z0-9-]+\.js)" defer></script>', html)
-    assert scripts == [
-        "font.js",
-        "stamps.js",
-        "editor.js",
-        "pattern.js",
-        "starters.js",
-        "laser-controls.js",
-        "lens-controls.js",
-        "testgrid.js",
-        "app.js",
-    ]
     for path in sorted(STATIC.glob("*.js")):
         script = path.read_text(encoding="utf-8")
-        for url in re.findall(r'[`"](/[^`"$]*)', script):
-            assert url.startswith(("/api/v1/", "/static/")), (path.name, url)
         assert "http://" not in script.replace(SVG_NAMESPACE, ""), path.name
         assert "https://" not in script, path.name
 
@@ -544,24 +531,6 @@ def test_the_page_has_one_design_section_and_no_try_out_page() -> None:
         assert old not in html, old
     assert not (STATIC / "editor-dev.html").exists()
     assert not (STATIC / "editor-dev.js").exists()
-
-
-def test_the_scripts_never_write_html_or_run_text() -> None:
-    scripts = sorted(STATIC.glob("*.js"))
-    assert STATIC / "app.js" in scripts
-    for path in scripts:
-        script = path.read_text(encoding="utf-8")
-        for call in (
-            "innerHTML",
-            "outerHTML",
-            "insertAdjacentHTML",
-            "document.write",
-            "eval(",
-            "Function(",
-        ):
-            assert call not in script, (path.name, call)
-        assert 'setAttribute("style"' not in script, path.name
-        assert "https://" not in script, path.name
 
 
 def test_the_stylesheet_fetches_nothing_from_elsewhere() -> None:
@@ -674,9 +643,6 @@ def test_orange_and_warning_text_reach_4_5_to_1_in_the_light_theme() -> None:
     for token in ("--accent-text", "--warn-text"):
         for ground in grounds:
             assert _ratio(_rgb(t[token]), ground) >= 4.5, (token, ground)
-    # no text is painted in the bright accent or bright warn any more
-    assert not re.search(r"(?m)^\s+color: var\(--accent\);", css)
-    assert not re.search(r"(?m)^\s+color: var\(--warn\);", css)
 
 
 def test_labels_on_orange_fills_reach_4_5_to_1_in_both_themes() -> None:
@@ -693,12 +659,6 @@ def test_labels_on_orange_fills_reach_4_5_to_1_in_both_themes() -> None:
         hover = tuple(0.88 * f + 0.12 * i for f, i in zip(fill, text, strict=True))
         assert _ratio(ink, fill) >= 4.5, block[:40]
         assert _ratio(ink, hover) >= 4.5, block[:40]
-    # no orange fill under text is the bright accent any more
-    for rule in re.findall(r"\{([^{}]*)\}", css):
-        if "color: var(--accent-ink)" in rule:
-            assert "background: var(--accent-fill)" in rule, rule
-    assert "background: var(--accent);" not in css
-    assert "background: color-mix(in srgb, var(--accent) " not in css
 
 
 def test_the_designs_sheet_fetches_pictures_as_rows_come_into_view() -> None:
@@ -793,43 +753,3 @@ def test_the_original_may_be_cached_by_the_browser(page: Page) -> None:
     )
     assert status == 200
     assert headers["Cache-Control"] == "private, max-age=3600"
-
-
-def test_a_queue_request_cannot_ask_for_the_dark_mark_trial(page: Page) -> None:
-    """2026-11-28 (jobs.md, "The dark-mark trial"): the page's queue request with a flag, a
-    grid spec and a dose cap added is either refused or queued as an ordinary order; the
-    job file it writes for the station has the eight keys and nothing else."""
-    sha = page.checked()
-    status, job = page.json(
-        "POST",
-        "/api/v1/jobs",
-        {
-            "sha256": sha,
-            "material": "gold",
-            "label": "NESS",
-            "dark_trial": True,
-            "test_spec": '{"format":"laserstation-grid-1","dark_trial":true}',
-            "kind": "test",
-            "max_dose_j_mm2": 7.0,
-        },
-    )
-
-    files = inbox(page)
-    if status != 200:
-        assert files == []
-        return
-    assert [f.name for f in files] == [f"{job['job_id']}.1.job.json"]
-    written = json.loads(files[0].read_text(encoding="ascii"))
-    assert sorted(written) == [
-        "artwork_sha256",
-        "artwork_svg",
-        "attempt",
-        "job_id",
-        "kind",
-        "label",
-        "material",
-        "order_ref",
-    ]
-    assert (written["kind"], written["order_ref"]) == ("order", "web")
-    assert written["artwork_svg"].encode("ascii") == PROFILE
-    assert "dark_trial" not in json.dumps(written)

@@ -48,22 +48,9 @@ chmod -R u=rwX,go=rX "$dest.tmp"
 PYTHONPATH="$dest.tmp/src" PYTHONDONTWRITEBYTECODE=1 python3 -c \
     "import laserstation.stationd, laserstation.safeoff, laserstation.cli, laserstation.screenoff, laserstation.ui.lampback, laserstation.webd, laserstation.web.child"
 
-# And it must accept the configuration it will run with: a release that needs a new key
-# (the configuration is strict) would otherwise stop the station at its restart. The
-# sentence names the key; the example in the release shows it with its comment.
-#
-# A release that needs a new key meets a running release that refuses it (it is strict
-# too, and the station restarts by itself now and then). So the new file is staged as
-# station.toml.next: when it is there, it is the one checked, and it is put in place
-# together with the release, just before the restart. Neither release ever meets a file
-# it cannot read.
+# Verify the release accepts the installed station.toml before replacing the live symlink.
 config=/etc/laser-station/station.toml
-next=$config.next
-check=$config
-if [ -e "$next" ]; then
-    check=$next
-fi
-if [ -r "$check" ]; then
+if [ -r "$config" ]; then
     if ! PYTHONPATH="$dest.tmp/src" PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import sys
 from laserstation.config import load_station_config
@@ -73,11 +60,8 @@ try:
 except ConfigError as error:
     print(error, file=sys.stderr)
     sys.exit(1)
-' "$check"; then
-        echo "Release $version cannot read $check (above: why). Nothing was installed." >&2
-        echo "Leave $config as it is. Copy it to $next, add there what the sentence names" >&2
-        echo "(as in $stage/station/config/station.example.toml), then run this again:" >&2
-        echo "the release and $next are then put in place together." >&2
+' "$config"; then
+        echo "Release $version cannot read $config (above: why). Nothing was installed." >&2
         rm -rf "$dest.tmp"
         exit 4
     fi
@@ -87,15 +71,6 @@ rm -rf "$dest"
 mv "$dest.tmp" "$dest"
 ln -sfn "$dest" /opt/laser-station/current.new
 mv -T /opt/laser-station/current.new /opt/laser-station/current
-if [ "$check" = "$next" ]; then
-    if [ -e "$config" ]; then
-        cp -p "$config" "$config.previous"
-    fi
-    chown root:laser "$next"
-    chmod 0640 "$next"
-    mv -f "$next" "$config"
-    echo "$next is now $config (the one before is $config.previous)."
-fi
 
 systemctl restart laser-station.service
 # The web page reads its private copy of station.toml when it starts, so this restart is also

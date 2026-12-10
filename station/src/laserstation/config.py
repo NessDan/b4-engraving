@@ -6,10 +6,10 @@ The contract is ``docs/contracts/station.md`` (section ``config.py``), with
 
 The rules, in short:
 
-- **Strict.** TOML, read with ``tomllib``. Every key of the example must be in the file. A key
-  the station does not know, a value of the wrong type and a value out of range are each a
-  ``ConfigError`` that names the key (``controller.max_chunk_s``) and the file. Nothing is
-  guessed, defaulted or clamped. A whole number is accepted where a decimal belongs.
+- **Validated known keys, forward-compatible.** TOML, read with ``tomllib``. Every required key
+  must be present with a valid type and range (else ``ConfigError`` naming the key and file);
+  unknown/extra keys are ignored so adding or deprecating keys across releases does not crash
+  ``stationd``. A whole number is accepted where a decimal belongs.
 - **Two words stand for "not set".** ``"unknown"``: a value commissioning has not found yet
   (the pedal's bit, its pressed level, the resting input word, the board's serial).
   ``"none"``: the machine has none (no correction file, no buzzer).
@@ -385,7 +385,7 @@ def station_config_from_dict(document: Mapping[str, object], *, source: str) -> 
 
 
 class _Table:
-    """One TOML table being read. Each key read is ticked off; ``done`` refuses the rest."""
+    """One TOML table being read. Required keys are checked; extra/unknown keys are ignored."""
 
     def __init__(self, data: object, name: str, source: str) -> None:
         if type(data) is not dict:
@@ -422,11 +422,7 @@ class _Table:
         return _Table(value, self.key(key), self.source)
 
     def done(self) -> None:
-        for key in self._data:
-            if key not in self._read:
-                raise ConfigError(
-                    f"The setting {self.key(key)} in {self.source} is not one the station knows."
-                )
+        return
 
     # Typed readers.
 
@@ -1088,6 +1084,10 @@ def _pass(t: _Table, material: str, limits: PlanLimits, planner: ModuleType) -> 
             bidirectional=t.boolean("bidirectional"),
         )
     else:
+        present = t.keys()
+        for hatch_key in ("line_spacing_mm", "angle_deg", "bidirectional"):
+            if hatch_key in present:
+                raise t.fail(hatch_key, "applies only to a hatch pass")
         spec = PassSpec(name=name, kind="contour", params=params)
     t.done()
     try:

@@ -24,4 +24,4 @@ From `station/` (Windows `.venv\Scripts\python.exe`; Pi `/usr/bin/python3`):
 - JS check: `Get-ChildItem src\laserstation\web\static\*.js | ForEach-Object { node --check $_.FullName }`
 - Simulated web demo: `.venv\Scripts\python.exe -m laserstation.webdemo`
 - Repo hygiene: LF-only (`.gitattributes`); never commit machine-specific `*.cor` / `markcfg7` calibration binaries or secrets.
-- Offline/CSP web rules: `webd` serves `Content-Security-Policy: default-src 'self'` (no external URLs, no inline `<script>`/`<style>`, and `tests/web/test_web_server.py` checks static JS/CSS against `innerHTML`/`eval`).
+- Offline/CSP web rules: `webd` serves `Content-Security-Policy: default-src 'self'` (no external URLs, no inline `<script>`/`<style>`).

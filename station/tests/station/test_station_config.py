@@ -213,45 +213,16 @@ def test_the_example_is_ascii_with_lf_line_endings() -> None:
 # ---------------------------------------------------------------- unknown, missing, types
 
 
-@pytest.mark.parametrize(
-    ("where", "key"),
-    [
-        ((), "colour"),
-        (("controller",), "pedal_bitt"),
-        (("field",), "flip_z"),
-        (("gate",), "hold_s"),
-        (("pedal",), "bit"),
-        (("indicator",), "pins"),
-        (("indicator", "four_lamps"), "white_pin"),
-        (("display",), "size"),
-        (("materials", "gold"), "colour"),
-    ],
-)
-def test_an_unknown_key_is_refused_by_name(where: tuple[str, ...], key: str) -> None:
+def test_unknown_keys_and_tables_are_ignored() -> None:
     document = example()
-    table = document
-    for name in where:
-        table = table[name]
-    table[key] = 1
-
-    message = refused(document)
-
-    assert key in message
-    assert "test.toml" in message
-
-
-def test_an_unknown_key_in_a_pass_is_refused_by_name() -> None:
-    document = example()
+    document["colour"] = "amber"
+    document["controller"]["pedal_bitt"] = 1
+    document["field"]["flip_z"] = True
+    document["gate"]["future_flag"] = True
     document["materials"]["gold"]["passes"][0]["pulse_width_ns"] = 200
-
-    assert "pulse_width_ns" in refused(document)
-
-
-def test_an_unknown_table_is_refused_by_name() -> None:
-    document = example()
     document["lasers"] = {"power": 1}
 
-    assert "lasers" in refused(document)
+    assert load(document) == load(example())
 
 
 @pytest.mark.parametrize(
@@ -907,11 +878,11 @@ def test_a_bad_screen_or_button_value_is_refused_by_name(
     assert key in refused(document)
 
 
-def test_an_unknown_screen_key_is_refused() -> None:
+def test_an_unknown_screen_key_is_ignored() -> None:
     document = pitft()
     document["display"]["st7789"]["width"] = 240
 
-    assert "width" in refused(document)
+    assert load(document).display.st7789 == load(pitft()).display.st7789
 
 
 def test_none_means_no_backlight_pin_and_a_reset_pin_may_be_given() -> None:

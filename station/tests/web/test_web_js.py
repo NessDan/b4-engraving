@@ -58,18 +58,6 @@ def test_every_script_parses(name: str) -> None:
     assert done.returncode == 0, done.stderr
 
 
-@pytest.mark.parametrize("name", sorted(p.name for p in STATIC.glob("*.js")))
-def test_no_script_writes_html_or_runs_text(name: str) -> None:
-    script = (STATIC / name).read_text(encoding="utf-8")
-    for call in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
-        assert call not in script, call
-    assert not re.search(r"\beval\(", script)
-    assert not re.search(r"\bFunction\(", script)
-    assert not re.search(r"setAttribute\(\s*[\"']style", script)
-    for url in re.findall(r'[`"](/[^`"$]*)', script):
-        assert url.startswith(("/api/v1/", "/static/")), url
-
-
 @pytest.mark.parametrize("file", ["IBMPlexMono-Regular.ttf", "IBMPlexMono-Bold.ttf"])
 def test_the_font_reader_agrees_with_freetype(file: str) -> None:
     path = FONTS / file

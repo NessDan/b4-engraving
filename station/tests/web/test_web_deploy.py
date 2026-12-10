@@ -187,15 +187,13 @@ def test_install_checks_that_the_page_and_its_converter_import() -> None:
 
 def test_install_restarts_the_page_after_the_station_only_when_it_is_enabled() -> None:
     """A Pi without the page (before bootstrap.sh) is never asked to restart a unit it lacks,
-    and the restart comes after a new station.toml is in place: the page's copy of it is
-    made when it starts."""
+    and the page restarts after the station."""
     lines = commands("install.sh")
     guard = index_of(lines, "if systemctl is-enabled --quiet laser-web.service 2>/dev/null; then")
     restart = lines[guard + 1]
     assert restart.startswith("systemctl restart laser-web.service || echo ")
     assert restart.endswith(">&2")
     assert lines[guard + 2] == "fi"
-    assert index_of(lines, 'mv -f "$next" "$config"') < guard
     assert index_of(lines, "systemctl restart laser-station.service") < guard
     assert [line for line in lines if line.startswith("systemctl restart laser-web")] == [restart]
 

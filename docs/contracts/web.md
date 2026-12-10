@@ -1,16 +1,10 @@
 # Contract: the web page (`laserstation.web`, `webd`, `webdemo`)
 
-> Written 2026-11-19 by Claude: the local web station contract. Built as **new files only**: nothing of the station, the spool, the deploy scripts or the other contracts changed, because Part D of commissioning comes first. Built and tested on the Windows dev PC in simulated mode, and clicked through in a browser against the real station in simulated mode. **Not installed on the Pi, never run against the laser.** The plan is `../../plans/2026-11-19-web-station.md`.
->
-> **Made generic on 2026-11-22** (generic station design): the page is the editor of the open laser station, for anyone with a ComMarker B4, with no flavour of any product. The canvas is the work area, sized by the station's settings.
->
-> **Brought in line with the code on 2026-11-22** (Claude), after the editor (`../2026-11-22-web-station-editor-design.md`, rounds A to I) and a last review that day. Still web files only, still simulated only, still not on the Pi, never tried on a real phone.
-
 ## In short
 
-- A third service beside `stationd` and `fetchd`: `laser-web` (`python -m laserstation.webd`), user `laserweb`, the home network, **no laser**. Its unit (`deploy/laser-web.service`) gives it no devices, hides the station's database from it, and drops traffic from outside the home network (`IPAddressDeny=any`, with loopback, link-local, the private ranges, IPv6 unique-local and Tailscale's 100.64.0.0/10 allowed).
-- It reaches the station only through the spool, with `spool.py`'s own calls, and two files it may read. Only the pedal at the machine fires: nothing the page can do starts, arms, frames or fires, in any mode, and nothing it writes carries power, speed or frequency.
-- Phones and laptops make a design on the work area in the browser (text, shapes, stamps, drawing, imported SVGs), check it (the exact shape that will burn, and the planner's time), queue, cancel and engrave again, and follow each job and the station in the station's own words. Designs can be saved on the Pi and opened again, and a job made from the editor can be opened in the editor again.
+- Runs alongside `stationd` as `laser-web` (`python -m laserstation.webd`), user `laserweb`, on the local network with **no USB or GPIO access**. Its systemd unit (`deploy/laser-web.service`) gives it no devices, hides the station's database from it, and allows only loopback, link-local, RFC1918 private ranges, IPv6 unique-local, and Tailscale (`100.64.0.0/10`).
+- Reaches the station only through `spool.py` and read-only status/config files. Only the physical foot pedal at the machine can make the laser emit: nothing the web UI writes or calls can arm, fire, or emit.
+- Phones and laptops make a design on the work area in the browser (text, shapes, stamps, drawing, imported SVGs), preview and queue jobs with configurable material presets, multi-pass settings, test grids, and F-theta lens profiles, save/reopen designs, and follow the station live.
 
 ## What it reads and writes
 
@@ -28,9 +22,7 @@
 | | `/run/laser-station/status.json` | The station's own status file, which everyone on the Pi may read: the real mode, the full sentence, the problem's detail, progress and time left, the job it shows even when made at the station |
 | | `station.toml` | A private copy systemd makes at every start (`LoadCredential`); elsewhere the path in `web.toml`. Read leniently with `tomllib`: materials, the face and window, the field, the plan limits, the commissioning record |
 
-It never deletes anything in the spool, never opens the journal, `/var/lib/laser-station` or the command table, and has no route that could fire (a test reads every route). It needs the spool's top folder to exist; the six folders are the station's (tmpfiles).
-
-**A third writer of the spool.** `jobs.md` describes two services. The page writes what the fetcher writes, and the station already treats all of it as hostile input, so nothing changes for the station. Two things to know while both run (the fetcher is disabled today): the fetcher sends every outbox event to the backend, web jobs' too, and the backend acknowledges events of jobs it does not know (device API, rule 7), so its acknowledgement can remove a web job's event before the page saw it; the page then says "Finished; the result was not seen." And the inbox's 20-file cap is shared. Phase 3 of the proposal, where the fetcher becomes a client of the page, removes both.
+It never deletes anything in the spool, never opens the journal, `/var/lib/laser-station` or the command table, and has no route that could arm or fire (a test reads every route). It needs the spool's top folder to exist; the six folders are the station's (tmpfiles).
 
 ## How the page follows a job
 
@@ -60,7 +52,7 @@ A result the station gave is never replaced; an inferred one gives way to any la
 
 ### Every route (`ROUTES` in `server.py`; a test reads it)
 
-Every route passes the Host check; every POST needs `X-Laserweb: 1` and the page's own Origin; every route but the first seven needs a session when a password is required. None starts, arms, frames or fires anything, and none carries power, speed or frequency.
+Every route passes the Host check; every POST needs `X-Laserweb: 1` and the page's own Origin; every route but the first seven needs a session when a password is required. None starts, arms, or fires the laser.
 
 | Route | What it does |
 |---|---|
@@ -132,35 +124,13 @@ In a child process (`web.child`), one at a time, 60 s at most, its address space
 
 `python -m laserstation.webdemo` runs the real `stationd` in simulated mode (USB forbidden, a temporary folder, gold and black marked calibrated, a 10 s warm-up) beside `webd` on 127.0.0.1 without a password. Its terminal is the machine: `on`, `off`, `tap`, `hold`, `render`, `status`, `quit` become `laserctl sim` commands (the simulated pedal stays in the terminal). When standard input ends it prints the `laserctl` commands and runs until Ctrl-C or TERM; it always stops both children.
 
-## Owed after Part D
+## Known notes
 
-Items 1 to 3 are done: the install, its sandbox check and `install.sh`'s part ran on the Pi on 2026-11-28 (release `41c05b6afa`; the commissioning log, session 7; `deploy/README.md`, "The web page"). The rest keep their numbers:
-
-4. **The station's export** of its jobs and their previews into the spool (the proposal's new station code): history of jobs made at the station, and previews drawn from the checked bytes.
-5. A public colour scan in `normalize`; the work area as a setting (the parser change); `laser.local` as an mDNS name.
-6. **Measure on the Pi:** the child's memory under the 800 MB cap and the unit's `MemoryMax=300M` (not enforced on this Pi: its memory controller is off), conversion time, and the laser loop's turns while a conversion runs during an engraving.
-
-## Known gaps
-
-- The outbox shows the oldest 200 unacknowledged events, and `have` holds at most 200 jobs: with that many backend events or jobs waiting, web jobs' news would not be seen.
-- Progress while engraving moves every 5 s, the station's own cadence for its status file.
-- The estimate leaves out the controller's delays (the planner's `est_seconds`), so real jobs take somewhat longer.
-- Times on the page come from the Pi's clock, which is wrong after a power cut until it syncs; order never uses the clock.
-- A job made at the station shows only as "a job made at the station" with its id, until the station's export.
-- Two imports in one design share CSS classes and ids: an imported SVG is nested as it is, so its `<style>` and `id`s can reach the other import. Not seen in tests; it would show as wrong colours or shapes in the preview.
-- The black of an import always engraves: the editor's colours always include `#000000`, so an import's black cannot be switched off (the page shows it ticked and greyed).
-- **On a real phone only once:** verified on a mobile browser against the Pi. Otherwise two-finger sizing and turning, zoom by pinch, panning, the phone keyboard (the short-window layout) and a pinch while drawing were tried only with emulation and synthetic pointer events in a desktop browser. The same way, sizing with a handle was checked at 6x, turning with the knob at 6x and (knob below the box) at 1x, and the handles, knob and box were measured at 1x, 3.4x and 6x and kept their size on screen.
-- The preview's Play and the sweep that follows the station were checked in the page's own code paths, but the browser pane used for testing gave the page no animation frames, so the motion itself was not watched.
-- Sheet animations, including the new Designs and confirm sheets, were not watched: the test pane gave the page no animation frames. Nothing waits on an animation. A dialog's close event was seen to come late there, so the page closes its sheets and answers the confirm without waiting for it.
-- Line lettering has capitals only: small letters are drawn as capitals (the page says so). Curved Line lettering converts where the arc puts it (Node tests through the real converter); each letter is turned as a whole, so its strokes stay straight.
-- Saved designs and the designs kept with jobs are sized by their JSON (at most 1,000,000 bytes each, 100 saved, 200 kept with jobs), not by the SD card's room; with many large imports the page's database could grow to a few hundred MB. Not measured on the Pi.
-- The in-page sheets (Text, Layers, Shapes, Stamps) are not modal: they take the focus when they open and give it back on close or Escape, but Tab can leave them. The Designs and confirm sheets are modal `<dialog>`s.
-- The Designs sheet fetches a saved design's body, one at a time, when its row comes into view, to draw its picture; scrolling through 100 saved designs of 1 MB would still fetch 100 MB. Real designs are a few KB.
-- The page's Check runs the planner, not the station's compiler, which the page never loads. A refusal only the compiler makes comes back as the job's "failed" result with the station's own sentence, not at Check time. Since `98a8296` that includes a design too small for the red box to be traced (under about 1 mm round at 1,000 mm/s).
-- Contrast was measured by a test from the stylesheet's colours (labels on orange 4.7:1 in the light theme, orange and warning text 4.5:1 or more), not with a screen reader or a contrast tool on the device.
-- The rough time is a picture-based guess: it said 4 s where Preview said 5 s for one filled rectangle in the demo, but it leaves out the station's delays and a contour pass, and was never compared on real designs. Its over-limit warning was seen only with the limit lowered in the browser, since the demo's 300 s needs a very large fill.
-- Clear keeps the zoom; only Fit and opening a design go back to 1x. The grid shows under the preview too.
+- Progress while engraving updates every 5 s (the station's status-file cadence), and the planner's rough time estimate excludes controller delays.
+- Times on the page come from the Pi's clock; ordering never relies on wall clock time.
+- Line lettering has capitals only (single-stroke vector font).
+- The page's Check runs the planner, not the station's compiler; compiler-only refusals (such as a design too small for the red box) return as a job failure with the station's message.
 
 ## Tests
 
-`station/tests/web/`: the process boundary (fresh-process imports, AST checks, the child's own imports), `web.toml`, the lenient station file, the store's stage rules, the child (sizes, colours, placement, refusals, estimate, timeout), the auth rules, the tracker (every source, acks only for the page's own jobs and only once recorded, old status files), the server (every refusal, the exact job file, sandboxed SVG, the page's files and words), the design check and the design kept with a job (`test_web_design.py`), saved designs (`test_web_designs.py`: every route's host, origin and session checks, names, sizes, the count), the scripts in Node (`test_web_js.py`: composing, the font reader against FreeType, stamps, patterns, starters, snapping, the selection box, handles and knob, align, the grid, the rough time, mirrored and bent and Line text through the real converter), the colours' contrast in both themes, `webd`, the unit file, and the demo, whose slow tests run the whole flow on the real simulated station. Quick run: `pytest tests/web -m "not slow"`.
+Quick run: `pytest tests/web -m "not slow"`. Covers the process/import boundary (`test_web_isolation.py`), `web.toml` and lenient `station.toml` loading, spool tracker, converter child, auth, HTTP/JSON routes, lens profiles, saved designs, and Node checks on the browser scripts (`test_web_js.py`).
