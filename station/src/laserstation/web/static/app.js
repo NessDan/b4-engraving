@@ -427,7 +427,7 @@ function render(data) {
   renderMaterials(data.settings_error);
   renderStation(data.station);
   syncRedPreview(data.preview_settings);
-  if (design.mode === "edit" && design.replacingRef) renderPreviewButton();
+  if (design.mode === "edit") renderPreviewButton();
 }
 
 // Which step at the machine is lit: {past, now} (steps before `past` are done), or null when
@@ -1184,6 +1184,25 @@ function buildFontList() {
   rows.push(el("p", { class: "font-cat", text: "Single stroke", "aria-hidden": "true" }));
   rows.push(row("line", "Single line"));
   list.replaceChildren(...rows);
+
+  const select = $("ctx-font-select");
+  if (select) {
+    const groups = kinds.map((kind) => {
+      const group = el("optgroup", { label: kind });
+      for (const entry of fonts.list.filter((e) => e.category === kind)) {
+        group.append(el("option", { value: entry.id, text: entry.name }));
+      }
+      return group;
+    });
+    const strokeGroup = el("optgroup", { label: "Single stroke" });
+    strokeGroup.append(el("option", { value: "line", text: "Single line (capitals)" }));
+    groups.push(strokeGroup);
+    select.replaceChildren(...groups);
+    const sel = design.editor && design.editor.selected();
+    if (sel && sel.type === "text") {
+      select.value = sel.font === "line" ? "line" : String(sel.font).replace(/-bold$/, "");
+    }
+  }
 }
 
 function fillFontList(font) {
@@ -1191,10 +1210,19 @@ function fillFontList(font) {
   for (const button of $("ctx-font").querySelectorAll("button[data-family]")) {
     button.setAttribute("aria-pressed", String(button.dataset.family === family));
   }
+  const select = $("ctx-font-select");
+  if (select && select.value !== family) select.value = family;
   const entry = fonts.list.find((e) => e.id === family);
+  const canBold = Boolean(entry && entry.bold);
+  const isBold = /-bold$/.test(font);
   const bold = $("font-bold");
-  bold.disabled = !entry || !entry.bold;
-  bold.setAttribute("aria-pressed", String(/-bold$/.test(font)));
+  bold.disabled = !canBold;
+  bold.setAttribute("aria-pressed", String(isBold));
+  const inlineBold = $("ctx-font-bold");
+  if (inlineBold) {
+    inlineBold.disabled = !canBold;
+    inlineBold.setAttribute("aria-pressed", String(isBold));
+  }
 }
 
 // Puts the selected text in another face, fetching it first; the text keeps its face meanwhile.
@@ -1422,12 +1450,26 @@ function bindContext() {
     const bold = /-bold$/.test(sel.font) && entry && entry.bold;
     chooseFont(family === "line" ? "line" : bold ? `${family}-bold` : family, button);
   });
-  $("font-bold").addEventListener("click", () => {
+  const toggleBold = (control) => {
     const sel = editor().selected();
     if (!sel || sel.type !== "text" || sel.font === "line") return;
     const family = sel.font.replace(/-bold$/, "");
-    chooseFont(/-bold$/.test(sel.font) ? family : `${family}-bold`, $("font-bold"));
-  });
+    chooseFont(/-bold$/.test(sel.font) ? family : `${family}-bold`, control);
+  };
+  $("font-bold").addEventListener("click", () => toggleBold($("font-bold")));
+  const inlineBoldBtn = $("ctx-font-bold");
+  if (inlineBoldBtn) inlineBoldBtn.addEventListener("click", () => toggleBold(inlineBoldBtn));
+  const fontSelect = $("ctx-font-select");
+  if (fontSelect) {
+    fontSelect.addEventListener("change", () => {
+      const sel = editor().selected();
+      if (!sel || sel.type !== "text") return;
+      const family = fontSelect.value;
+      const entry = fonts.list.find((e) => e.id === family);
+      const bold = /-bold$/.test(sel.font) && entry && entry.bold;
+      chooseFont(family === "line" ? "line" : bold ? `${family}-bold` : family, fontSelect);
+    });
+  }
   $("ctx-fill").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-filled]");
     if (button) editor().update({ filled: button.dataset.filled === "true" });
@@ -1877,11 +1919,12 @@ function openSheet(name, button) {
   $("scrim").hidden = false;
   $("scrim").classList.toggle("clear", name === "text");
   button.setAttribute("aria-expanded", "true");
-  if (name === "text") {
-    // the work area stays in sight above the sheet, so each change shows while a slider moves
-    const top = $("face").getBoundingClientRect().top - headerBottom() - 8;
-    if (top < 0 || $("face").getBoundingClientRect().bottom > window.innerHeight - sheet.offsetHeight) {
-      window.scrollBy({ top, behavior: "auto" });
+  if (name === "text" && window.getComputedStyle(sheet).position === "fixed") {
+    // mobile bottom sheet: only nudge the work area down/up if the fixed bottom sheet covers it
+    const faceRect = $("face").getBoundingClientRect();
+    const top = faceRect.top - headerBottom() - 8;
+    if (top > 0 && faceRect.bottom > window.innerHeight - sheet.offsetHeight) {
+      window.scrollBy({ top, behavior: reducedMotion() ? "auto" : "smooth" });
     }
     return;
   }
@@ -2096,6 +2139,13 @@ function activeReplacingRef() {
   return design.replacingRef;
 }
 
+function hasWaitingPreview() {
+  if (activeReplacingRef()) return true;
+  if ((state.jobs || []).some((j) => WAITING_STAGES.has(j.stage) && !j.cancel_asked)) return true;
+  const cur = state.station && state.station.job;
+  return Boolean(cur && cur.ours && ["queued", "ready", "previewing"].includes(cur.state));
+}
+
 function renderPreviewButton() {
   const s = design.last;
   const button = $("preview");
@@ -2106,7 +2156,7 @@ function renderPreviewButton() {
   $("go").hidden = design.mode !== "edit";
   $("preview-text").textContent = busy
     ? "Sending preview to laser…"
-    : activeReplacingRef()
+    : hasWaitingPreview()
       ? "Update laser preview"
       : "Preview & send to laser";
   $("editor").dataset.mode = design.mode;
@@ -2178,16 +2228,8 @@ async function runPreview() {
       setAlert(`The station cannot engrave this: ${answer.refusal}`);
       return;
     }
-    const prev = activeReplacingRef();
-    if (prev) {
-      design.replacingRef = null;
-      try {
-        await api("POST", `/api/v1/jobs/${prev.job_id}/${prev.attempt}/cancel`, {});
-      } catch (error) {
-        // already finished or cancelled meanwhile: continue queueing the updated preview
-      }
-    }
-    const payload = { sha256: answer.sha256, material, label };
+    design.replacingRef = null;
+    const payload = { sha256: answer.sha256, material, label, replace_waiting: true };
     if (passes && passes.length) payload.passes = passes;
     const queued = await api("POST", "/api/v1/jobs", payload);
     if (asked !== design.asked) {

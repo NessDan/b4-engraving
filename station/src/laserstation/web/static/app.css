@@ -1240,6 +1240,41 @@ label select {
   min-width: 0;
 }
 
+.ctx-font-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.ctx-font-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: var(--r-input);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 0.88rem var(--sans);
+}
+
+.ctx-bold-btn {
+  flex: none;
+  min-height: 38px;
+  gap: 5px;
+}
+
+.ctx-bold-btn[aria-pressed="true"] {
+  background: var(--tint-accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.aa-inline {
+  font: 700 0.92rem/1 var(--sans);
+}
+
 .ctx-bar {
   display: flex;
   align-items: center;

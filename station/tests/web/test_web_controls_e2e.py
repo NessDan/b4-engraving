@@ -409,3 +409,41 @@ def test_web_testgrid_auto_centers_cross_hatches_and_verifies_on_station(tmp_pat
     again = app.again(queued["job_id"])
     assert again["attempt"] == 2
     store.close()
+
+
+def test_replace_waiting_cancels_older_unfired_previews_across_sessions(tmp_path: Path) -> None:
+    """Queueing with replace_waiting=True cancels any stale un-engraved waiting/previewing
+    jobs (such as one persisted across a laser power cycle or page reload) and clears the
+    requeue guard so the new design immediately takes over the red-light preview."""
+    app, spool, store = make_app(tmp_path)
+    checked = app.check_design(
+        {"svg": DESIGN_SVG, "name": "first.svg", "colours": ["#000000"], "material": "gold"}
+    )
+    assert checked["refusal"] is None
+
+    first = app.queue({"sha256": checked["sha256"], "material": "gold", "label": "FIRST"})
+    store.set_stage(first["job_id"], 1, "previewing")
+    _ = spool.take_jobs()
+
+    # Re-sending immediately with replace_waiting=True cancels FIRST and queues SECOND cleanly
+    second = app.queue(
+        {
+            "sha256": checked["sha256"],
+            "material": "gold",
+            "label": "SECOND",
+            "replace_waiting": True,
+        }
+    )
+    assert second["replaced"] == 1
+    assert second["job_id"] != first["job_id"]
+
+    first_row = store.get_job(first["job_id"], 1)
+    assert first_row is not None
+    assert first_row.cancel_asked is True
+
+    cancels = [(jid, att) for jid, att, _ in spool.take_cancels()]
+    assert (first["job_id"], 1) in cancels
+
+    jobs = [j for j, _, _ in spool.take_jobs() if j is not None]
+    assert any(j.job_id == second["job_id"] and j.label == "SECOND" for j in jobs)
+    store.close()

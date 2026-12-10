@@ -1363,11 +1363,43 @@ class WebApp:
         design = placement.pop("design", None)
         if passes is not None:
             placement["passes"] = list(passes)
+        replace_waiting = bool(body.get("replace_waiting"))
+        replaced = 0
         with self._queue_lock:
             now = self._clock()
             for old_sha, queued_at in list(self._queued_at.items()):
                 if now - queued_at >= REQUEUE_GUARD_S:
                     del self._queued_at[old_sha]
+            if replace_waiting:
+                view = self._view()
+                if view.mode not in ("holding", "releasing", "marking"):
+                    to_cancel: dict[tuple[str, int], bool] = {}
+                    for existing in self._store.jobs(100):
+                        if (
+                            not existing.finished
+                            and existing.stage in _WAITING_TO_CANCEL
+                            and not existing.cancel_asked
+                        ):
+                            to_cancel[(existing.job_id, existing.attempt)] = True
+                    cur = view.job
+                    if (
+                        isinstance(cur, dict)
+                        and cur.get("ours")
+                        and cur.get("state") in ("queued", "ready", "previewing")
+                        and isinstance(cur.get("job_id"), str)
+                        and isinstance(cur.get("attempt"), int)
+                    ):
+                        to_cancel.setdefault((cur["job_id"], cur["attempt"]), False)
+                    for (old_id, old_attempt), in_store in to_cancel.items():
+                        try:
+                            self._spool.write_cancel(old_id, old_attempt)
+                        except OSError:
+                            continue
+                        if in_store:
+                            self._store.mark_cancel_asked(old_id, old_attempt)
+                        replaced += 1
+                    if replaced:
+                        self._queued_at.clear()
             last = self._queued_at.get(sha)
             if last is not None and now - last < REQUEUE_GUARD_S:
                 raise Refusal(409, "It was just queued.")
@@ -1387,8 +1419,8 @@ class WebApp:
                 created_at=_iso(self._wall()),
                 design=design if isinstance(design, dict) else None,
             )
-        _LOG.info("Queued %s attempt 1 on %s.", job_id, name)
-        return {"job_id": job_id, "attempt": 1}
+        _LOG.info("Queued %s attempt 1 on %s (replaced %d).", job_id, name, replaced)
+        return {"job_id": job_id, "attempt": 1, "replaced": replaced}
 
     def cancel(self, job_id: str, attempt: int) -> dict[str, object]:
         job = self._store.get_job(job_id, attempt)
