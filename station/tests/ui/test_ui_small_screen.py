@@ -1,4 +1,4 @@
-"""The Mini PiTFT's pictures: ``render_small_frame``'s four pages, the job's picture and the
+"""The Mini PiTFT's pictures: ``render_small_frame``'s five pages, the job's picture and the
 test pattern.
 
 Every page is drawn for every situation and problem, in landscape (240 x 135, the station's
@@ -49,6 +49,7 @@ from laserstation.ui.display import (
     small_status_line,
 )
 from laserstation.ui.indicator import Situation, situation_for
+from laserstation.ui.network import NetworkInfo
 from laserstation.ui.problems import PROBLEMS
 
 PREVIEWS = Path(__file__).resolve().parents[3] / "docs" / "ui-preview"
@@ -869,6 +870,208 @@ def test_the_how_page_draws_every_gesture_down_to_the_stop_rule(
 def test_render_small_frame_is_pure() -> None:
     a, b = draw("armed", "now"), draw("armed", "now")
     assert ImageChops.difference(a, b).getbbox() is None
+
+
+@pytest.mark.parametrize("size", [LANDSCAPE, PORTRAIT], ids=["landscape", "portrait"])
+@pytest.mark.parametrize(
+    ("network", "expected_substrings", "expect_qr"),
+    [
+        (
+            NetworkInfo(
+                mode="hotspot",
+                ssid="B4-Laser-Setup",
+                portal_ip="10.42.0.1",
+                wifi_qr="WIFI:S:B4-Laser-Setup;T:nopass;;",
+            ),
+            ("SCAN WIFI", "B4-LASER", "10.42.0.1"),
+            True,
+        ),
+        (
+            NetworkInfo(
+                mode="hotspot",
+                ssid="ShopAP",
+                hotspot_password="laser999",
+                portal_ip="10.42.0.1",
+                wifi_qr="",
+            ),
+            ("SCAN WIFI", "SHOPAP", "LASER999"),
+            True,
+        ),
+        (
+            NetworkInfo(
+                mode="connected",
+                ssid="MyHomeWiFi",
+                hostname="laser-pi",
+                lan_url="http://laser-pi.local",
+                ip4="192.168.1.42",
+                connection="wifi",
+            ),
+            ("LASER-PI", "192.168", "MYHOMEWIFI"),
+            True,
+        ),
+        (
+            NetworkInfo(
+                mode="connected",
+                ssid="",
+                hostname="laser-pi",
+                lan_url="http://laser-pi.local",
+                ip4="192.168.100.142",
+                connection="ethernet",
+            ),
+            ("LASER-PI", "192.168", "ETHERNET"),
+            True,
+        ),
+        (
+            NetworkInfo(
+                mode="connected",
+                ssid="",
+                hostname="laser-pi",
+                lan_url="http://laser-pi.local",
+                ip4="",
+                connection="",
+            ),
+            ("LASER-PI", "NO IP", "ONLINE"),
+            True,
+        ),
+        (
+            None,
+            ("LASER-PI", "NO WIFI", "STATUS"),
+            False,
+        ),
+        (
+            NetworkInfo(mode="unknown", hostname="laser-pi"),
+            ("LASER-PI", "NO WIFI", "STATUS"),
+            False,
+        ),
+    ],
+    ids=[
+        "hotspot-open",
+        "hotspot-wpa",
+        "connected-wifi",
+        "connected-ethernet",
+        "connected-no-ip",
+        "none",
+        "unknown",
+    ],
+)
+def test_the_wifi_page_stays_on_canvas_and_draws_qr_and_readable_text(
+    size: tuple[int, int],
+    network: NetworkInfo | None,
+    expected_substrings: tuple[str, ...],
+    expect_qr: bool,
+    font_sizes: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drawn: list[str] = []
+    real = display_module._draw_lines
+
+    def recording(draw_obj: object, lines: list[str], *args: object, **kwargs: object) -> int:
+        drawn.extend(lines)
+        return real(draw_obj, lines, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(display_module, "_draw_lines", recording)
+    frame = render_small_frame(
+        SITUATIONS["nothing-to-do"],
+        "wifi",
+        size=size,
+        materials=MATERIALS,
+        network=network,
+    )
+    assert frame.mode == "RGB"
+    assert frame.size == size
+    assert inside(frame), (network, size)
+    assert font_sizes
+    assert min(font_sizes) >= SMALL_TEXT_MIN_PX
+    text = " ".join(drawn)
+    for expected in expected_substrings:
+        assert expected in text, (expected, drawn)
+
+    # In hotspot / connected modes a crisp black-on-white QR block sits strictly inside margins.
+    w, h = size
+    margin = display_module._SMALL_MARGIN
+    body = frame.crop((margin, 30, w - margin, h - margin))
+    white_px = sum(1 for px in body.getdata() if px == WHITE)
+    if expect_qr:
+        assert white_px >= 1000, (network, size, white_px)
+    else:
+        assert white_px < 1000, (network, size, white_px)
+
+
+def test_the_wifi_page_handles_long_ssid_and_oversized_qr_gracefully() -> None:
+    huge = NetworkInfo(
+        mode="hotspot",
+        ssid="Very-Long-SSID-Name-" * 4,
+        hotspot_password="password-" * 10,
+        wifi_qr="X" * 300,  # exceeds QR V6 capacity; must fall back to text without crashing
+    )
+    for size in (LANDSCAPE, PORTRAIT):
+        frame = render_small_frame(
+            SITUATIONS["nothing-to-do"],
+            "wifi",
+            size=size,
+            materials=MATERIALS,
+            network=huge,
+        )
+        assert inside(frame), size
+
+
+@pytest.mark.parametrize("size", [LANDSCAPE, PORTRAIT], ids=["landscape", "portrait"])
+@pytest.mark.parametrize(
+    ("network", "expected_qr"),
+    [
+        (
+            NetworkInfo(
+                mode="hotspot",
+                ssid="B4-Laser-Setup",
+                portal_ip="10.42.0.1",
+                wifi_qr="WIFI:S:B4-Laser-Setup;T:nopass;;",
+            ),
+            "WIFI:S:B4-Laser-Setup;T:nopass;;",
+        ),
+        (
+            NetworkInfo(
+                mode="connected",
+                ssid="MyHomeWiFi",
+                hostname="laser-pi",
+                lan_url="http://laser-pi.local",
+                ip4="192.168.1.42",
+                connection="wifi",
+            ),
+            "http://192.168.1.42",
+        ),
+    ],
+    ids=["hotspot", "connected"],
+)
+def test_the_wifi_page_qr_is_pasted_inside_margins_and_pixel_identical_to_qr_image(
+    size: tuple[int, int], network: NetworkInfo, expected_qr: str
+) -> None:
+    from laserstation.ui.qr import render_qr_image  # noqa: PLC0415
+
+    frame = render_small_frame(
+        SITUATIONS["nothing-to-do"],
+        "wifi",
+        size=size,
+        materials=MATERIALS,
+        network=network,
+    )
+    assert inside(frame)
+    w, h = size
+    m = display_module._SMALL_MARGIN
+    top = 30
+    step = math.ceil(SMALL_TEXT_MIN_PX * display_module._SMALL_LEADING)
+    avail_w, avail_h = w - 2 * m, h - m - top
+    qr_max = min(avail_w, avail_h - 4 * step - 6) if h > w else min(avail_h, avail_w // 2)
+    expected = render_qr_image(expected_qr, max_px=qr_max, quiet_modules=2)
+    if h > w:
+        qx, qy = m + (avail_w - expected.width) // 2, top
+    else:
+        qx, qy = m, top + (avail_h - expected.height) // 2
+    assert qx >= m
+    assert qy >= top
+    assert qx + expected.width <= w - m
+    assert qy + expected.height <= h - m
+    cropped = frame.crop((qx, qy, qx + expected.width, qy + expected.height))
+    assert ImageChops.difference(cropped, expected).getbbox() is None
 
 
 # ----------------------------------------------------------------------- the previews

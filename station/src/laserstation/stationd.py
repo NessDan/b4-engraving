@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import inspect
 import logging
 import math
 import os
@@ -116,6 +117,11 @@ from laserstation.ui.indicator import (
     OnboardLampIndicator,
     RgbLampIndicator,
     frame_for,
+)
+from laserstation.ui.network import (
+    DEFAULT_NETSETUP_STATUS,
+    NetworkInfo,
+    NetworkStatusReader,
 )
 
 HEARTBEAT_LIMIT_S = 5.0
@@ -709,6 +715,8 @@ SCREEN_CONFIRM_S = 0.5
 earlier hold can never count."""
 PRESS_LIT_S = 1.0
 """How long the test pattern lights a button's letter after a press."""
+NETWORK_POLL_S = 2.0
+"""How often the screen's thread polls ``/run/laser-netsetup/status.json``."""
 _LIVE_MODES = frozenset(
     {
         StationMode.ARMED,
@@ -719,8 +727,32 @@ _LIVE_MODES = frozenset(
     }
 )
 
-Render = Callable[[StationStatus, str, bool, Any], Any]
-"""(status, page, blink_on, picture of the job or None) -> the frame to show."""
+Render = Callable[..., Any]
+"""(status, page, blink_on, picture[, network]) -> the frame to show."""
+
+
+def _render_network_mode(render: Callable[..., Any]) -> str:
+    """How ``render`` accepts the optional fifth ``network`` argument: "kw", "pos" or "none"."""
+    try:
+        sig = inspect.signature(render)
+    except (TypeError, ValueError):
+        return "none"
+    params = list(sig.parameters.values())
+    network_param = sig.parameters.get("network")
+    if network_param is not None and network_param.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    ):
+        return "kw"
+    positional = [
+        p
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if len(positional) >= 5:
+        return "pos"
+    return "none"
+
 
 # ------------------------------------------------- which page: the gate's, not the supervisor's
 
@@ -1020,6 +1052,7 @@ class ScreenFeeder:
         wait: Callable[[], Any] = lambda: WAIT,
         loop_clock: Callable[[], float] | None = None,
         on_rearm: Callable[[], None] | None = None,
+        network_reader: Any = None,
     ) -> None:
         """``loop_clock`` (M1): the laser loop's clock, which stamps since when the beat's
         page has been on the glass; without it no beat can say LIFT was shown in time."""
@@ -1029,6 +1062,7 @@ class ScreenFeeder:
         self._buttons = buttons
         self._status = status
         self._render = render
+        self._render_network = _render_network_mode(render)
         self._test_pattern = test_pattern
         self._picture = picture
         self._fault = fault
@@ -1037,6 +1071,9 @@ class ScreenFeeder:
         self._wait = wait
         self._loop_clock = loop_clock
         self._on_rearm = on_rearm
+        self._network_reader = network_reader
+        self._network: NetworkInfo | None = None
+        self._network_at = -math.inf
         self._pages = Pages()
         self._test_until = -math.inf
         self._pressed_at: dict[str, float] = {}
@@ -1161,6 +1198,8 @@ class ScreenFeeder:
         now = self._clock()
         self._stepped_at = now
         status = self._status()
+        net = self._poll_network(now)
+        hotspot_active = net is not None and getattr(net, "mode", None) == "hotspot"
         seen: float | None = None
         try:
             decided = status if self._decide is None or status is None else self._decide(status)
@@ -1177,8 +1216,10 @@ class ScreenFeeder:
         rearm_asked = False
         testing = now < self._test_until
         for press in presses:
-            was_main = self._pages.page(guard, now) == MAIN_PAGE  # type: ignore[arg-type]
-            self._pages.press(press, now, guard)  # type: ignore[arg-type]
+            was_main = (
+                self._pages.page(guard, now, hotspot_active=hotspot_active) == MAIN_PAGE  # type: ignore[arg-type]
+            )
+            self._pages.press(press, now, guard, hotspot_active=hotspot_active)  # type: ignore[arg-type]
             self._pressed_at[press] = now
             if (
                 press == "b"
@@ -1201,7 +1242,7 @@ class ScreenFeeder:
                 self._on_rearm()
             except Exception:
                 self._warn_once("rearm", "Button B re-arm callback failed.")
-        page = self._pages.page(guard, now)  # type: ignore[arg-type]
+        page = self._pages.page(guard, now, hotspot_active=hotspot_active)  # type: ignore[arg-type]
         if status is None or guard is None or isinstance(guard, str):
             return None
         self._keep_lit(guard.mode in _LIVE_MODES)
@@ -1210,6 +1251,7 @@ class ScreenFeeder:
         if shown != BEHIND:
             self._behind_since = None
         testing = now < self._test_until
+        net_key = net if page == "wifi" else None
         kind: StationMode | str | None  # the page this step shows, for the beat
         if testing:
             lit = frozenset(b for b, t in self._pressed_at.items() if now - t < PRESS_LIT_S)
@@ -1227,8 +1269,8 @@ class ScreenFeeder:
             holding = situation_for(shown) is Situation.HOLDING
             blink_on = int(now * 2) % 2 == 0 if holding else True
             picture = self._safe_picture(shown) if page == "job" else None
-            key = (shown, page, blink_on, id(picture))
-            draw = lambda: self._render(shown, page, blink_on, picture)  # noqa: E731
+            key = (shown, page, blink_on, id(picture), net_key)
+            draw = lambda: self._call_render(shown, page, blink_on, picture, net)  # noqa: E731
             mode = shown.mode
             kind = shown.mode if page == MAIN_PAGE else None
         # A new mode, problem, outcome or page is drawn at once; only what changes within
@@ -1244,6 +1286,7 @@ class ScreenFeeder:
                 shown.warming_up,
                 page,
                 testing,
+                net_key,
             )
             live = shown.mode in _LIVE_MODES or shown.seconds_left is not None
         gap = SCREEN_FAST_S if live else SCREEN_CALM_S
@@ -1381,6 +1424,34 @@ class ScreenFeeder:
             self._warn_once("buttons", "The screen's buttons could not be read.")
             return []
 
+    def _poll_network(self, now: float) -> NetworkInfo | None:
+        reader = self._network_reader
+        if reader is None:
+            return None
+        if now - self._network_at < NETWORK_POLL_S:
+            return self._network
+        self._network_at = now
+        try:
+            read = getattr(reader, "read", None)
+            self._network = read() if callable(read) else reader()
+        except Exception:
+            self._warn_once("network", "The network status could not be read.")
+        return self._network
+
+    def _call_render(
+        self,
+        status: StationStatus,
+        page: str,
+        blink_on: bool,
+        picture: Any,
+        network: NetworkInfo | None,
+    ) -> Any:
+        if self._render_network == "kw":
+            return self._render(status, page, blink_on, picture, network=network)
+        if self._render_network == "pos":
+            return self._render(status, page, blink_on, picture, network)
+        return self._render(status, page, blink_on, picture)
+
     def _keep_lit(self, lit: bool) -> None:
         """Tell the display, when it changes, whether its backlight must stay lit."""
         if lit == self._lit:
@@ -1449,6 +1520,7 @@ def screen_feeder(
     plan: Callable[[], CompiledPlan | None] = lambda: None,
     *,
     view: StationView | None = None,
+    netsetup_status: Path = DEFAULT_NETSETUP_STATUS,
 ) -> ScreenFeeder | None:
     """The feeder for the configured screen, not yet started; None without a screen, or
     when the screen could not be started (frames drawn for no panel would cost the laser
@@ -1470,7 +1542,13 @@ def screen_feeder(
     release_s = config.gate.release_window_s
     warmup_s = config.gate.warmup_s
 
-    def render(status: StationStatus, page: str, blink_on: bool, picture: Any) -> Any:
+    def render(
+        status: StationStatus,
+        page: str,
+        blink_on: bool,
+        picture: Any,
+        network: NetworkInfo | None = None,
+    ) -> Any:
         if small:
             return ui.render_small_frame(
                 status,
@@ -1480,6 +1558,7 @@ def screen_feeder(
                 blink_on=blink_on,
                 thumbnail=picture,
                 about=about,
+                network=network,
                 hold_s=hold_s,
                 release_s=release_s,
                 warmup_s=warmup_s,
@@ -1508,6 +1587,7 @@ def screen_feeder(
         wait=lambda: ui.render_wait_frame(size),
         loop_clock=None if view is None else view.now,
         on_rearm=None if view is None else view.request_button_arm,
+        network_reader=NetworkStatusReader(netsetup_status),
     )
 
 

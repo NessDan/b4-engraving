@@ -47,7 +47,9 @@ from laserstation.model import (
 )
 from laserstation.ui import indicator
 from laserstation.ui.indicator import Blink, Situation, situation_for
+from laserstation.ui.network import NetworkInfo
 from laserstation.ui.problems import PROBLEMS, shown_problem
+from laserstation.ui.qr import render_qr_image, wifi_qr_payload
 
 log = logging.getLogger(__name__)
 
@@ -891,7 +893,7 @@ def render_operator_card(
 
 # ----------------------------------------------------------------------- the small screen
 
-PAGES = ("now", "job", "how", "about")
+PAGES = ("now", "job", "how", "wifi", "about")
 """The small screen's pages in the order its button A steps through them. "now" is the main
 page; ``ui.buttons.Pages`` chooses which one is shown."""
 
@@ -1406,6 +1408,7 @@ def render_small_frame(
     blink_on: bool = True,
     thumbnail: Image.Image | None = None,
     about: AboutStation | None = None,
+    network: NetworkInfo | None = None,
     hold_s: float = HOLD_SECONDS,
     release_s: float = RELEASE_SECONDS,
     warmup_s: float = WARMUP_SECONDS,
@@ -1419,6 +1422,8 @@ def render_small_frame(
     - "job": the picture of the engraving on the blank (``thumbnail``, from
       ``render_engraving_picture``), the label, the order and the blank; or "NO JOB".
     - "how": the pedal's gestures (``GESTURES``, from the operator card's data).
+    - "wifi": Wi-Fi setup QR code in hotspot mode, LAN IP and URL QR code when connected, or
+      the local hostname when no network status file is present.
     - "about": the station, its mode, the laser's USB link, the backend, the release.
 
     Everything is capitals of at least ``SMALL_TEXT_MIN_PX``. ``hold_s``, ``release_s`` and
@@ -1434,6 +1439,8 @@ def render_small_frame(
         _small_job(draw, image, status, materials, thumbnail)
     elif page == "how":
         _small_how(draw, size)
+    elif page == "wifi":
+        _small_wifi(draw, image, size, network)
     elif page == "about":
         _small_about(draw, size, status, about)
     else:
@@ -1882,6 +1889,177 @@ def _small_how(draw: ImageDraw.ImageDraw, size: tuple[int, int]) -> None:
         y = _draw_lines(
             draw, block, font, (m, y, w - m, h - m), color, top=y, leading=_SMALL_LEADING
         )
+
+
+def _wrap_token(text: str, font: ImageFont.FreeTypeFont, width: float, max_lines: int) -> list[str]:
+    """Wrap ``text`` into at most ``max_lines`` lines fitting ``width``, splitting long
+    unbroken tokens (SSIDs, hostnames, IPv4 addresses) cleanly before shortening."""
+    if not text or max_lines <= 0 or width <= 0:
+        return []
+    if font.getlength(text) <= width:
+        return [text]
+    if max_lines == 1:
+        return [_shorten(text, font, width)]
+    words = _wrap(text, font, width)
+    if len(words) <= max_lines and all(font.getlength(line) <= width for line in words):
+        return words
+    out: list[str] = []
+    rest = text.strip()
+    while rest and len(out) < max_lines - 1:
+        if font.getlength(rest) <= width:
+            out.append(rest)
+            return out
+        cut = 0
+        for idx in range(1, len(rest) + 1):
+            if font.getlength(rest[:idx].rstrip()) <= width:
+                cut = idx
+            else:
+                break
+        if cut <= 0:
+            return out
+        piece = rest[:cut]
+        best = -1
+        for sep in (" ", ".", "-", "_", "/"):
+            pos = piece.rfind(sep)
+            if pos > 0 and pos >= cut // 2:
+                best = max(best, pos + (0 if sep == " " else 1))
+        if best > 0:
+            cut = best
+        part = rest[:cut].strip()
+        if part:
+            out.append(part)
+        rest = rest[cut:].lstrip()
+    if rest:
+        out.append(_shorten(rest, font, width))
+    return out
+
+
+def _draw_wifi_lines(
+    draw: ImageDraw.ImageDraw,
+    blocks: Sequence[tuple[Sequence[str], RGB]],
+    font: ImageFont.FreeTypeFont,
+    step: int,
+    box: Box,
+) -> None:
+    x0, y, x1, y1 = box
+    width = x1 - x0
+    if width <= 0 or y >= y1:
+        return
+    for lines, color in blocks:
+        for line in lines:
+            if not line:
+                continue
+            if y + step > y1:
+                return
+            _draw_lines(
+                draw,
+                [_shorten(line, font, width)],
+                font,
+                (x0, y, x1, y + step),
+                color,
+                top=y,
+                leading=_SMALL_LEADING,
+            )
+            y += step
+
+
+def _small_wifi(
+    draw: ImageDraw.ImageDraw,
+    image: Image.Image,
+    size: tuple[int, int],
+    network: NetworkInfo | None,
+) -> None:
+    w, h = size
+    m = _SMALL_MARGIN
+    mode = network.mode if network is not None else "unknown"
+    badge = {"hotspot": "SETUP", "connected": "ONLINE"}.get(mode, "")
+    top = _small_heading(draw, size, "wifi", badge)
+    font = _font(BOLD, SMALL_TEXT_MIN_PX)
+    step = math.ceil(SMALL_TEXT_MIN_PX * _SMALL_LEADING)
+    avail_w = w - 2 * m
+    avail_h = h - m - top
+
+    if network is None or mode not in ("hotspot", "connected"):
+        host = (
+            _upper(f"{network.hostname}.local")
+            if network is not None and network.hostname
+            else "LASER-PI.LOCAL"
+        )
+        blocks = (
+            (_wrap_token(host, font, avail_w, 2), WHITE),
+            (_wrap_token("NO WIFI STATUS", font, avail_w, 2), GREY),
+        )
+        _draw_wifi_lines(draw, blocks, font, step, (m, top, w - m, h - m))
+        return
+
+    portrait = h > w
+    qr_max = min(avail_w, avail_h - 4 * step - 6) if portrait else min(avail_h, avail_w // 2)
+
+    if mode == "hotspot":
+        ssid = network.ssid or "B4-Laser-Setup"
+        qr_text = network.wifi_qr or wifi_qr_payload(ssid, network.hotspot_password)
+    else:
+        hostname = network.hostname or "laser-pi"
+        qr_text = (
+            f"http://{network.ip4}"
+            if network.ip4
+            else (network.lan_url or f"http://{hostname}.local")
+        )
+
+    qr_img: Image.Image | None = None
+    if qr_max >= 25:
+        try:
+            qr_img = render_qr_image(qr_text, max_px=qr_max, quiet_modules=2)
+        except ValueError:
+            qr_img = None
+
+    if qr_img is not None:
+        if portrait:
+            qx = m + (avail_w - qr_img.width) // 2
+            qy = top
+            image.paste(qr_img, (qx, qy))
+            text_box = (m, qy + qr_img.height + 6, w - m, h - m)
+        else:
+            qx = m
+            qy = top + (avail_h - qr_img.height) // 2
+            image.paste(qr_img, (qx, qy))
+            text_box = (qx + qr_img.width + 6, top, w - m, h - m)
+    else:
+        text_box = (m, top, w - m, h - m)
+
+    text_w = text_box[2] - text_box[0]
+    budget = max(1, (text_box[3] - text_box[1]) // step)
+
+    if mode == "hotspot":
+        ssid = network.ssid or "B4-Laser-Setup"
+        detail = (
+            _upper(network.hotspot_password)
+            if network.hotspot_password
+            else _upper(network.portal_ip or "10.42.0.1")
+        )
+        blocks = (
+            (_wrap_token("SCAN WIFI", font, text_w, 1), YELLOW),
+            (_wrap_token(_upper(ssid), font, text_w, 2 if budget >= 4 else 1), WHITE),
+            (_wrap_token(detail, font, text_w, 1), GREY),
+        )
+    else:
+        hostname = network.hostname or "laser-pi"
+        host_label = _upper(f"{hostname}.local")
+        ip_label = _upper(network.ip4 or "NO IP")
+        conn_label = _upper(
+            network.ssid or ("ETHERNET" if network.connection == "ethernet" else "ONLINE")
+        )
+        ip_lines = _wrap_token(ip_label, font, text_w, 2)
+        remaining = budget - len(ip_lines)
+        host_lines = _wrap_token(host_label, font, text_w, 2 if remaining >= 3 else 1)
+        conn_lines = _wrap_token(conn_label, font, text_w, max(1, remaining - len(host_lines)))
+        blocks = (
+            (host_lines, WHITE),
+            (ip_lines, YELLOW if network.ip4 else GREY),
+            (conn_lines, GREY),
+        )
+
+    _draw_wifi_lines(draw, blocks, font, step, text_box)
 
 
 def _backend_words(status: StationStatus) -> str | None:

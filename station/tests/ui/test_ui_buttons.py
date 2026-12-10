@@ -209,7 +209,7 @@ def test_the_buttons_module_cannot_reach_the_laser() -> None:
 def test_the_pages_in_order() -> None:
     from laserstation.ui import display  # noqa: PLC0415
 
-    assert PAGES == ("now", "job", "how", "about") == display.PAGES
+    assert PAGES == ("now", "job", "how", "wifi", "about") == display.PAGES
     assert MAIN_PAGE == "now"
     assert RETURN_AFTER_S == 20.0
 
@@ -217,10 +217,10 @@ def test_the_pages_in_order() -> None:
 def test_button_a_goes_to_the_next_page_and_round() -> None:
     pages = Pages()
     seen = [pages.page(CALM, 0.0)]
-    for t in range(1, 5):
+    for t in range(1, 6):
         pages.press("a", float(t), CALM)
         seen.append(pages.page(CALM, float(t)))
-    assert seen == ["now", "job", "how", "about", "now"]
+    assert seen == ["now", "job", "how", "wifi", "about", "now"]
 
 
 def test_button_b_goes_back_to_the_main_page() -> None:
@@ -297,3 +297,47 @@ def test_no_status_yet_shows_the_main_page() -> None:
     pages = Pages()
     assert not takes_over(None)
     assert pages.page(None, 0.0) == "now"
+    assert pages.page(None, 0.0, hotspot_active=True) == "now"
+
+
+def test_hotspot_auto_shows_wifi_only_when_idle_with_no_job() -> None:
+    idle = status(StationMode.LASER_OFF)
+    pages = Pages()
+    assert pages.page(idle, 0.0, hotspot_active=False) == "now"
+    assert pages.page(idle, 0.0, hotspot_active=True) == "wifi"
+    # Waiting job or laser on never auto-shows wifi.
+    assert pages.page(CALM, 0.0, hotspot_active=True) == "now"
+    assert pages.page(status(StationMode.NOT_ARMED), 0.0, hotspot_active=True) == "now"
+    assert pages.page(status(StationMode.STARTING), 0.0, hotspot_active=True) == "now"
+
+
+def test_buttons_from_auto_shown_wifi_step_cleanly_and_return() -> None:
+    idle = status(StationMode.LASER_OFF)
+    pages = Pages()
+    assert pages.page(idle, 10.0, hotspot_active=True) == "wifi"
+    # Button A steps from auto-shown "wifi" to "about", then wraps to "now".
+    pages.press("a", 10.0, idle, hotspot_active=True)
+    assert pages.page(idle, 10.0, hotspot_active=True) == "about"
+    pages.press("a", 11.0, idle, hotspot_active=True)
+    assert pages.page(idle, 11.0, hotspot_active=True) == "now"
+    # After RETURN_AFTER_S without a press, auto-returns to "wifi".
+    assert pages.page(idle, 11.0 + RETURN_AFTER_S - 0.1, hotspot_active=True) == "now"
+    assert pages.page(idle, 11.0 + RETURN_AFTER_S, hotspot_active=True) == "wifi"
+    # Button B from auto-shown "wifi" lets the operator inspect "now" for RETURN_AFTER_S.
+    pages.press("b", 50.0, idle, hotspot_active=True)
+    assert pages.page(idle, 50.0, hotspot_active=True) == "now"
+    assert pages.page(idle, 50.0 + RETURN_AFTER_S - 0.1, hotspot_active=True) == "now"
+    assert pages.page(idle, 50.0 + RETURN_AFTER_S, hotspot_active=True) == "wifi"
+    # Unknown button does not disturb auto-shown "wifi".
+    pages.press("c", 80.0, idle, hotspot_active=True)
+    assert pages.page(idle, 80.0, hotspot_active=True) == "wifi"
+
+
+@pytest.mark.parametrize("name", list(TAKE_OVER))
+def test_take_over_always_beats_hotspot_auto_wifi(name: str) -> None:
+    idle = status(StationMode.LASER_OFF)
+    pages = Pages()
+    assert pages.page(idle, 0.0, hotspot_active=True) == "wifi"
+    assert pages.page(TAKE_OVER[name], 1.0, hotspot_active=True) == "now"
+    pages.press("a", 1.1, TAKE_OVER[name], hotspot_active=True)
+    assert pages.page(TAKE_OVER[name], 1.1, hotspot_active=True) == "now"

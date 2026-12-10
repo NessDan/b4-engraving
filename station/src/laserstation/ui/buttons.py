@@ -32,9 +32,10 @@ from laserstation.ui.problems import shown_problem
 
 log = logging.getLogger(__name__)
 
-PAGES = ("now", "job", "how", "about")
+PAGES = ("now", "job", "how", "wifi", "about")
 """The same pages as ``display.PAGES`` (a test holds the two together)."""
 MAIN_PAGE = "now"
+WIFI_PAGE = "wifi"
 RETURN_AFTER_S = 20.0
 DEBOUNCE_S = 0.05
 """A press counts only after this long without any change on its button."""
@@ -69,24 +70,54 @@ class Pages:
         self._page = MAIN_PAGE
         self._pressed_at = -math.inf
 
-    def press(self, button: str, now: float, status: StationStatus | None) -> None:
+    def _auto_wifi(self, status: StationStatus | None, *, hotspot_active: bool) -> bool:
+        return (
+            hotspot_active
+            and status is not None
+            and status.mode is StationMode.LASER_OFF
+            and status.job is None
+        )
+
+    def press(
+        self,
+        button: str,
+        now: float,
+        status: StationStatus | None,
+        *,
+        hotspot_active: bool = False,
+    ) -> None:
         """Button "a": the next page (after the last, the first); "b": the main page. While
-        a state that matters for safety is shown, a press changes nothing."""
+        a state that matters for safety is shown, a press changes nothing. While idle in Wi-Fi
+        setup hotspot mode, "a" steps from the auto-shown "wifi" page to "about", and "b"
+        shows "now" for ``return_after_s``."""
         if takes_over(status):
             self._page = MAIN_PAGE
             return
+        current = self.page(status, now, hotspot_active=hotspot_active)
         if button == "a":
-            self._page = PAGES[(PAGES.index(self._page) + 1) % len(PAGES)]
+            self._page = PAGES[(PAGES.index(current) + 1) % len(PAGES)]
         elif button == "b":
             self._page = MAIN_PAGE
         else:
             return
         self._pressed_at = now
 
-    def page(self, status: StationStatus | None, now: float) -> str:
-        if takes_over(status) or now - self._pressed_at >= self._return_after_s:
+    def page(
+        self,
+        status: StationStatus | None,
+        now: float,
+        *,
+        hotspot_active: bool = False,
+    ) -> str:
+        if takes_over(status):
             self._page = MAIN_PAGE
-        return self._page
+            return MAIN_PAGE
+        if now - self._pressed_at < self._return_after_s:
+            return self._page
+        self._page = MAIN_PAGE
+        if self._auto_wifi(status, hotspot_active=hotspot_active):
+            return WIFI_PAGE
+        return MAIN_PAGE
 
 
 class NoButtons:
