@@ -6,9 +6,12 @@
 # sentence naming the key.
 
 # The address the page listens on. 127.0.0.1 keeps it on this machine. To open it to the home
-# network, use "::" (IPv6 and IPv4) or "0.0.0.0" (IPv4 only), and set a password over SSH:
+# network, use "::" (IPv6 and IPv4) or "0.0.0.0" (IPv4 only). On first boot you can pick
+# passwordless access or set a studio password in the browser, or configure it over SSH:
 #     sudo -u laserweb env PYTHONPATH=/opt/laser-station/current/src \
 #         python3 -m laserstation.webd --config /etc/laser-station/web.toml set-password
+#     sudo -u laserweb env PYTHONPATH=/opt/laser-station/current/src \
+#         python3 -m laserstation.webd --config /etc/laser-station/web.toml clear-password
 listen = "127.0.0.1"
 # The port. 80 lets phones open http://laser-pi.local; the service may use it (deploy/laser-web.service).
 port = 8080
@@ -16,12 +19,17 @@ port = 8080
 # (laser-pi.local, laser.local). A request for any other name is refused, which stops web
 # pages elsewhere from reaching it through a name of their own (DNS rebinding).
 allowed_hosts = []
-# A password is required unless the page listens on this machine only (127.0.0.1 or ::1).
+# When true (default), studio access is configured on first boot in the browser or via webd:
+# choose optional passwordless mode on trusted home Wi-Fi or set a studio password for shared
+# networks, and switch anytime under Presets & Setup. Set require_password = false to disable
+# password enforcement and password settings completely on any listen address.
 require_password = true
 # The folder of small files shared with the station.
 spool_dir = "/var/spool/laser-station"
 # The station's own status file, which every user may read.
 run_status = "/run/laser-station/status.json"
+# Optional Wi-Fi / hotspot setup daemon status file (read-only; ignored if absent).
+netsetup_status = "/run/laser-netsetup/status.json"
 # The station's configuration, read-only. Under systemd the page reads the private copy the
 # service is given at start instead (LoadCredential); restart laser-web after changing it.
 station_config = "/etc/laser-station/station.toml"

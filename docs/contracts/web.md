@@ -20,6 +20,7 @@
 | | `Spool.read_events` | The outbox, 200 events at a time |
 | | the inbox | Whether its own job's file is still waiting there (`os.path.lexists`) |
 | | `/run/laser-station/status.json` | The station's own status file, which everyone on the Pi may read: the real mode, the full sentence, the problem's detail, progress and time left, the job it shows even when made at the station |
+| | `/run/laser-netsetup/status.json` | Optional read-only Wi-Fi / hotspot status file written by `laser-netsetup` (capped at 16 KB, ignored if absent or corrupt): `mode`, `ssid`, `ip4`, `hostname`, `lan_url`, `connection` |
 | | `station.toml` | A private copy systemd makes at every start (`LoadCredential`); elsewhere the path in `web.toml`. Read leniently with `tomllib`: materials, the face and window, the field, the plan limits, the commissioning record |
 
 It never deletes anything in the spool, never opens the journal, `/var/lib/laser-station` or the command table, and has no route that could arm or fire (a test reads every route). It needs the spool's top folder to exist; the six folders are the station's (tmpfiles).
@@ -44,7 +45,7 @@ A result the station gave is never replaced; an inferred one gives way to any la
 
 - Python's `http.server`, HTTP/1.0, at most 32 requests at once, 30 s each. JSON under `/api/v1`; the page is plain HTML, CSS and JavaScript with no build step.
 - **Every request:** the Host must be an IP address, `localhost`, a name ending in `.local` or one in `allowed_hosts` (else 421, against DNS rebinding). A POST needs `X-Laserweb: 1` and, when the browser sends one, the page's own Origin (else 403).
-- **Password:** required unless the page listens on loopback only. Set over SSH (`webd set-password`), kept as a salted scrypt hash; sessions in memory (a week unused, a month in all, and until restart) in an `HttpOnly; SameSite=Strict` cookie. Passwords are checked one at a time (each check takes 16 MiB of scrypt memory), and five wrong ones in a minute lock logins for a minute, for every device at once: by design, the home network is one place, so a device guessing also keeps the owner out for that minute. Plain HTTP on the home network; remote use goes through Tailscale, never a port forward (proposal).
+- **Studio access (optional password):** `require_password` defaults to `true`, letting the owner choose on first boot (in the browser via `POST /api/v1/password`, via the Wi-Fi setup portal, or over SSH via `webd set-password` / `webd clear-password`) between passwordless LAN access (`auth_mode = "none"`) for trusted home Wi-Fi and a salted scrypt studio password (`auth_mode = "password"`) for shared networks. Until configured, protected routes return 503 and the browser shows the first-boot studio access chooser. Setting `require_password = false` in `web.toml` disables password enforcement and `POST /api/v1/password` (`auth_mode = "config_off"`) on any listen address. Sessions live in memory (a week unused, a month in all, and until restart or password change) in an `HttpOnly; SameSite=Strict` cookie. Password checks run one at a time (each takes 16 MiB of scrypt memory), and five wrong passwords in a minute lock login and password-change verification for a minute, for every device at once. Plain HTTP on the home network; remote use goes through Tailscale, never a port forward.
 - **Limits:** uploads and `designs/check` bodies at most 5,000,000 bytes; a body that saves a design at most 1,100,000 bytes; any other JSON at most 64 KB; a design (the editor's JSON, compact) at most 1,000,000 bytes; one conversion at a time; no new job while 20 job files wait in the inbox; the same preview cannot be queued twice within 5 s. The page keeps at most 50 uploads and 100 checked placements, the newest by the order of adding (the SD card is the station journal's too); queued jobs and their artwork are kept, and the editor's design of the newest 200 jobs (an older job stays, without its design, so it can no longer be opened in the editor); at most 100 saved designs, and a new one is refused while 100 are kept ("The page keeps at most 100 designs: delete one first.", 409). The 30 s timeout is per read of a request, not for the whole request.
 - **Artwork never runs as script:** the original and the queued artwork are served as SVG under `Content-Security-Policy: sandbox`; the page shows them only through `<img>` and `<image>`, draws the converted shape with DOM calls, and never writes HTML from data (tested).
 - **A material must be calibrated to queue** (the station holds spool jobs on an uncalibrated one); checking and the estimate work on any.
@@ -52,7 +53,7 @@ A result the station gave is never replaced; an inferred one gives way to any la
 
 ### Every route (`ROUTES` in `server.py`; a test reads it)
 
-Every route passes the Host check; every POST needs `X-Laserweb: 1` and the page's own Origin; every route but the first seven needs a session when a password is required. None starts, arms, or fires the laser.
+Every route passes the Host check; every POST needs `X-Laserweb: 1` and the page's own Origin; every route outside the public auth/static set needs a live session when a studio password is active (or returns 503 before studio access is configured). None starts, arms, or fires the laser.
 
 | Route | What it does |
 |---|---|
@@ -60,11 +61,12 @@ Every route passes the Host check; every POST needs `X-Laserweb: 1` and the page
 | `GET /static/{name}` | A script, the stylesheet or a JSON file of the page |
 | `GET /static/fonts/{font}` | A font file, its licence or a font list |
 | `GET /api/v1/health` | `{ok, version}` |
-| `GET /api/v1/session` | Whether a password is needed, set, and the session valid |
+| `GET /api/v1/session` | Studio access mode (`auth_mode`), whether login is needed, configured, password set, and session valid |
 | `POST /api/v1/login` | Checks the password, sets the session cookie |
 | `POST /api/v1/logout` | Ends the session |
+| `POST /api/v1/password` | Configures first-boot studio access (`"none"` or `"password"`), or updates/disables the password (requires a valid session and `current_password` whenever a password is active) |
 | `GET /api/v1/status` | The station's view, the materials, the face, and the newest 100 jobs (each with `has_design`, never the design) |
-| `GET /api/v1/setup` | The station's settings and the page's, read-only |
+| `GET /api/v1/setup` | The station's settings, web access settings (`web.auth_mode`), and optional live network status (`network`), read-only |
 | `GET /api/v1/lenses` | Built-in and custom F-theta lens & galvo profiles, active lens id, and `.cor` status |
 | `POST /api/v1/lenses/select` | Activates a lens profile after 3-step confirmation (`confirmed_steps == 3` and `typed_width`) |
 | `POST /api/v1/lenses` | Creates a custom lens profile |

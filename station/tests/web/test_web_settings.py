@@ -27,6 +27,7 @@ def test_an_empty_file_gives_the_defaults() -> None:
     assert config.allowed_hosts == ()
     assert config.spool_dir == Path("/var/spool/laser-station")
     assert config.run_status == Path("/run/laser-station/status.json")
+    assert config.netsetup_status == Path("/run/laser-netsetup/status.json")
     assert config.station_config == Path("/etc/laser-station/station.toml")
     assert config.state_dir == Path("/var/lib/laser-web")
 
@@ -53,14 +54,25 @@ def test_listen_must_be_an_ip_address(listen: object) -> None:
         web_config_from_dict({"listen": listen}, source="web.toml")
 
 
-def test_no_password_is_allowed_only_on_this_machine() -> None:
-    config = web_config_from_dict(
-        {"listen": "127.0.0.1", "require_password": False}, source="web.toml"
-    )
+@pytest.mark.parametrize("listen", ["127.0.0.1", "::1", "0.0.0.0", "::", "192.168.1.50"])
+def test_require_password_false_is_allowed_on_any_listen_address(listen: str) -> None:
+    config = web_config_from_dict({"listen": listen, "require_password": False}, source="web.toml")
+    assert config.listen == listen
     assert config.require_password is False
-    for listen in ("0.0.0.0", "::", "192.168.1.50"):
-        with pytest.raises(ConfigError, match="require_password"):
-            web_config_from_dict({"listen": listen, "require_password": False}, source="web.toml")
+
+
+def test_require_password_must_be_boolean() -> None:
+    with pytest.raises(ConfigError, match="require_password"):
+        web_config_from_dict({"require_password": "false"}, source="web.toml")
+
+
+def test_netsetup_status_accepts_absolute_path_and_refuses_relative() -> None:
+    config = web_config_from_dict(
+        {"netsetup_status": "/tmp/netsetup-status.json"}, source="web.toml"
+    )
+    assert config.netsetup_status == Path("/tmp/netsetup-status.json")
+    with pytest.raises(ConfigError, match="netsetup_status"):
+        web_config_from_dict({"netsetup_status": "status.json"}, source="web.toml")
 
 
 def test_allowed_hosts_are_host_names() -> None:

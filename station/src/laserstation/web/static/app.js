@@ -285,7 +285,13 @@ async function api(method, path, body, headers, waitMs) {
   } finally {
     clearTimeout(timer);
   }
-  if (response.status === 401) showLogin("");
+  if (
+    response.status === 401 &&
+    path !== "/api/v1/login" &&
+    !(path === "/api/v1/password" && data && data.error !== "Log in first.")
+  ) {
+    showLogin("");
+  }
   if (!response.ok) {
     throw new ApiError(response.status, (data && data.error) || `The Pi answered ${response.status}.`);
   }
@@ -300,6 +306,7 @@ function showLogin(note, noForm) {
   if ($("designs-sheet").open) closeDesigns();
   if ($("confirm").open || saved.answer) answerConfirm(false);
   closeSheet(true);
+  $("onboarding").hidden = true;
   $("login").hidden = false;
   $("login-note").textContent = note;
   $("login-form").hidden = Boolean(noForm);
@@ -310,12 +317,36 @@ function showLogin(note, noForm) {
   $("station-state").hidden = true;
 }
 
+function showOnboarding() {
+  state.paused = true;
+  if ($("designs-sheet").open) closeDesigns();
+  if ($("confirm").open || saved.answer) answerConfirm(false);
+  closeSheet(true);
+  $("login").hidden = true;
+  $("onboarding").hidden = false;
+  $("onboard-error").textContent = "";
+  $("page-main").hidden = true;
+  $("page-grid").hidden = true;
+  $("page-setup").hidden = true;
+  $("tabs").hidden = true;
+  $("station-state").hidden = true;
+}
+
 function showPages() {
   state.paused = false;
   $("login").hidden = true;
+  $("onboarding").hidden = true;
   $("tabs").hidden = false;
   $("station-state").hidden = false;
   showTab(state.tab);
+}
+
+function enterStudio(hasPassword) {
+  $("logout").hidden = !hasPassword;
+  showPages();
+  if (design.editor) design.editor.refresh();
+  dropLostImports();
+  poll(true);
 }
 
 function showTab(name) {
@@ -344,13 +375,56 @@ function bindPages() {
     try {
       await api("POST", "/api/v1/login", { password: $("password").value });
       $("password").value = "";
-      $("logout").hidden = false;
-      showPages();
-      if (design.editor) design.editor.refresh();
-      dropLostImports();
-      poll(true);
+      enterStudio(true);
     } catch (error) {
       $("login-error").textContent = error.message;
+    }
+  });
+  $("onboard-none").addEventListener("click", async () => {
+    $("onboard-error").textContent = "";
+    $("onboard-none").disabled = true;
+    $("onboard-save").disabled = true;
+    try {
+      await api("POST", "/api/v1/password", { mode: "none" });
+      $("onboard-password").value = "";
+      $("onboard-confirm").value = "";
+      enterStudio(false);
+      toast("Studio is open without a password.", "ok");
+    } catch (error) {
+      $("onboard-error").textContent = error.message;
+    } finally {
+      $("onboard-none").disabled = false;
+      $("onboard-save").disabled = false;
+    }
+  });
+  $("onboard-password-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("onboard-error").textContent = "";
+    const pw = $("onboard-password").value;
+    const confirm = $("onboard-confirm").value;
+    if (pw.length < 8) {
+      $("onboard-error").textContent = "A password needs at least 8 characters.";
+      $("onboard-password").focus();
+      return;
+    }
+    if (pw !== confirm) {
+      $("onboard-error").textContent = "The two passwords do not match.";
+      $("onboard-confirm").focus();
+      return;
+    }
+    $("onboard-none").disabled = true;
+    $("onboard-save").disabled = true;
+    try {
+      await api("POST", "/api/v1/password", { mode: "password", new_password: pw });
+      $("onboard-password").value = "";
+      $("onboard-confirm").value = "";
+      enterStudio(true);
+      toast("Studio password saved.", "ok");
+    } catch (error) {
+      $("onboard-error").textContent = error.message;
+    } finally {
+      $("onboard-none").disabled = false;
+      $("onboard-save").disabled = false;
     }
   });
   $("logout").addEventListener("click", async () => {
@@ -3160,10 +3234,289 @@ async function loadSetup() {
   const box = $("setup");
   try {
     const data = await api("GET", "/api/v1/setup");
+    renderSetupNetwork(data.network);
+    renderSetupAccess(data.web);
     box.replaceChildren(...setupSections(data));
   } catch (error) {
     box.replaceChildren(el("p", { class: "error", text: error.message }));
   }
+}
+
+function accessModeLabel(web) {
+  const mode = web && web.auth_mode;
+  if (mode === "password") return "Password protected";
+  if (mode === "none") return "No password (open on LAN)";
+  if (mode === "config_off" || (web && !web.require_password)) {
+    return "Disabled in web.toml (require_password = false)";
+  }
+  return "Not configured yet";
+}
+
+function renderSetupNetwork(net) {
+  const host = $("setup-network");
+  if (!host) return;
+  if (!net || typeof net !== "object") {
+    host.replaceChildren();
+    return;
+  }
+  const rows = [];
+  if (net.mode === "hotspot") {
+    rows.push(["Mode", "Setup hotspot active"]);
+    if (net.ssid) rows.push(["Hotspot Wi-Fi", net.ssid]);
+  } else {
+    let conn = "Connected";
+    if (net.connection === "ethernet") conn = "Ethernet";
+    else if (net.connection === "wifi") conn = net.ssid ? `Wi-Fi (${net.ssid})` : "Wi-Fi";
+    rows.push(["Connection", conn]);
+  }
+  if (net.lan_url) rows.push(["Studio address", net.lan_url]);
+  else if (net.hostname) rows.push(["Hostname", `${net.hostname}.local`]);
+  if (net.ip4) rows.push(["LAN IP", net.ip4]);
+  host.replaceChildren(el("h3", { text: "Network" }), table(rows));
+}
+
+function renderSetupAccess(web) {
+  const host = $("setup-access");
+  const badge = $("access-mode-badge");
+  if (!host) return;
+  const mode = (web && web.auth_mode) || (web && !web.require_password ? "config_off" : "unconfigured");
+  $("logout").hidden = mode !== "password";
+  if (badge) {
+    badge.hidden = false;
+    if (mode === "password") {
+      badge.className = "badge verified";
+      badge.textContent = "Password protected";
+    } else if (mode === "none") {
+      badge.className = "badge";
+      badge.textContent = "No password (open on LAN)";
+    } else if (mode === "config_off") {
+      badge.className = "badge";
+      badge.textContent = "Disabled in web.toml";
+    } else {
+      badge.className = "badge custom";
+      badge.textContent = "Not configured";
+    }
+  }
+  if (mode === "config_off") {
+    host.replaceChildren(
+      el("h3", { text: "Studio Access" }),
+      el("p", {
+        class: "note",
+        text: "Password settings are turned off because require_password = false is set in /etc/laser-station/web.toml. Change it there and restart laser-web to manage a password from the browser.",
+      }),
+    );
+    return;
+  }
+  if (mode === "none" || mode === "unconfigured") {
+    const err = el("p", { class: "error", role: "alert" });
+    const pwInput = el("input", {
+      id: "access-new-password",
+      type: "password",
+      autocomplete: "new-password",
+      minlength: "8",
+      required: "",
+    });
+    const confirmInput = el("input", {
+      id: "access-new-confirm",
+      type: "password",
+      autocomplete: "new-password",
+      minlength: "8",
+      required: "",
+    });
+    const submitBtn = el("button", { type: "submit", class: "primary", text: "Turn on password" });
+    const form = el(
+      "form",
+      {
+        id: "access-enable-form",
+        class: "access-form access-card-form",
+        onsubmit: async (event) => {
+          event.preventDefault();
+          err.textContent = "";
+          const pw = pwInput.value;
+          if (pw.length < 8) {
+            err.textContent = "A password needs at least 8 characters.";
+            pwInput.focus();
+            return;
+          }
+          if (pw !== confirmInput.value) {
+            err.textContent = "The two passwords do not match.";
+            confirmInput.focus();
+            return;
+          }
+          submitBtn.disabled = true;
+          try {
+            await api("POST", "/api/v1/password", { mode: "password", new_password: pw });
+            pwInput.value = "";
+            confirmInput.value = "";
+            $("logout").hidden = false;
+            toast("Studio password turned on.", "ok");
+            await loadSetup();
+          } catch (error) {
+            err.textContent = error.message;
+          } finally {
+            submitBtn.disabled = false;
+          }
+        },
+      },
+      el("label", { for: "access-new-password", text: "New password" }),
+      pwInput,
+      el("label", { for: "access-new-confirm", text: "Confirm password" }),
+      confirmInput,
+      err,
+      submitBtn,
+    );
+    host.replaceChildren(
+      el("h3", { text: "Studio Access" }),
+      el("p", {
+        class: "note",
+        text: "Anyone on your local network can open the studio and queue red-dot previews. Only the physical foot pedal at the machine can fire the laser. Turn on a password below for events or shared Wi-Fi.",
+      }),
+      form,
+    );
+    return;
+  }
+
+  const changeErr = el("p", { class: "error", role: "alert" });
+  const curChange = el("input", {
+    id: "access-cur-password",
+    type: "password",
+    autocomplete: "current-password",
+    required: "",
+  });
+  const nextPw = el("input", {
+    id: "access-change-password",
+    type: "password",
+    autocomplete: "new-password",
+    minlength: "8",
+    required: "",
+  });
+  const nextConfirm = el("input", {
+    id: "access-change-confirm",
+    type: "password",
+    autocomplete: "new-password",
+    minlength: "8",
+    required: "",
+  });
+  const changeBtn = el("button", { type: "submit", class: "primary", text: "Update password" });
+  const changeForm = el(
+    "form",
+    {
+      id: "access-change-form",
+      class: "access-form",
+      onsubmit: async (event) => {
+        event.preventDefault();
+        changeErr.textContent = "";
+        if (!curChange.value) {
+          changeErr.textContent = "Enter your current password.";
+          curChange.focus();
+          return;
+        }
+        if (nextPw.value.length < 8) {
+          changeErr.textContent = "A password needs at least 8 characters.";
+          nextPw.focus();
+          return;
+        }
+        if (nextPw.value !== nextConfirm.value) {
+          changeErr.textContent = "The two new passwords do not match.";
+          nextConfirm.focus();
+          return;
+        }
+        changeBtn.disabled = true;
+        try {
+          await api("POST", "/api/v1/password", {
+            mode: "password",
+            current_password: curChange.value,
+            new_password: nextPw.value,
+          });
+          curChange.value = "";
+          nextPw.value = "";
+          nextConfirm.value = "";
+          $("logout").hidden = false;
+          toast("Studio password updated.", "ok");
+          await loadSetup();
+        } catch (error) {
+          changeErr.textContent = error.message;
+        } finally {
+          changeBtn.disabled = false;
+        }
+      },
+    },
+    el("label", { for: "access-cur-password", text: "Current password" }),
+    curChange,
+    el("label", { for: "access-change-password", text: "New password" }),
+    nextPw,
+    el("label", { for: "access-change-confirm", text: "Confirm new password" }),
+    nextConfirm,
+    changeErr,
+    changeBtn,
+  );
+
+  const disableErr = el("p", { class: "error", role: "alert" });
+  const curDisable = el("input", {
+    id: "access-disable-password",
+    type: "password",
+    autocomplete: "current-password",
+    required: "",
+  });
+  const disableBtn = el("button", { type: "submit", class: "danger", text: "Switch to no password" });
+  const disableForm = el(
+    "form",
+    {
+      id: "access-disable-form",
+      class: "access-form",
+      onsubmit: async (event) => {
+        event.preventDefault();
+        disableErr.textContent = "";
+        if (!curDisable.value) {
+          disableErr.textContent = "Enter your current password.";
+          curDisable.focus();
+          return;
+        }
+        disableBtn.disabled = true;
+        try {
+          await api("POST", "/api/v1/password", {
+            mode: "none",
+            current_password: curDisable.value,
+          });
+          curDisable.value = "";
+          $("logout").hidden = true;
+          toast("Studio now runs without a password.", "ok");
+          await loadSetup();
+        } catch (error) {
+          disableErr.textContent = error.message;
+        } finally {
+          disableBtn.disabled = false;
+        }
+      },
+    },
+    el("label", { for: "access-disable-password", text: "Current password" }),
+    curDisable,
+    disableErr,
+    disableBtn,
+  );
+
+  host.replaceChildren(
+    el("h3", { text: "Studio Access" }),
+    el("p", {
+      class: "note",
+      text: "A password is required to open this studio. Changing or turning off the password signs out other browsers.",
+    }),
+    el(
+      "div",
+      { class: "access-panels" },
+      el("div", { class: "access-subcard" }, el("h4", { text: "Change password" }), changeForm),
+      el(
+        "div",
+        { class: "access-subcard" },
+        el("h4", { text: "Switch to no password" }),
+        el("p", {
+          class: "access-copy",
+          text: "Open the studio to everyone on your trusted home Wi-Fi without logging in. Only the physical foot pedal can fire the laser.",
+        }),
+        disableForm,
+      ),
+    ),
+  );
 }
 
 function table(rows) {
@@ -3247,7 +3600,7 @@ function setupSections(data) {
     table([
       ["Listens on", `${data.web.listen} port ${data.web.port}`],
       ["Other names it answers to", data.web.allowed_hosts.join(", ") || "none"],
-      ["Password", data.web.require_password ? "required" : "not required (this machine only)"],
+      ["Studio access", accessModeLabel(data.web)],
       ["Jobs waiting for the station to take them", data.inbox_waiting === null ? "not known" : String(data.inbox_waiting)],
       ["Version", data.version],
     ]),
@@ -3549,20 +3902,15 @@ async function start() {
     });
   }
   startDesign();
-  let session = { needed: false, password_set: true, valid: true };
+  let session = { auth_mode: "config_off", needed: false, configured: true, password_set: true, valid: true };
   try {
     session = await api("GET", "/api/v1/session");
   } catch (error) {
     showUnreachable(error.message);
   }
   $("logout").hidden = !(session.needed && session.valid);
-  if (session.needed && !session.password_set) {
-    try {
-      await api("GET", "/api/v1/status");
-    } catch (error) {
-      showLogin(error.message, true); // the server's sentence, with the command to run over SSH
-    }
-    return;
+  if (session.configured === false) {
+    showOnboarding();
   } else if (session.needed && !session.valid) {
     showLogin("");
   } else {

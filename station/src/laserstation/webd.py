@@ -1,4 +1,5 @@
-"""The web page's service: ``python -m laserstation.webd [--config PATH] [serve | set-password]``.
+"""The web page's service:
+``python -m laserstation.webd [--config PATH] [serve | set-password | clear-password]``.
 
 ``serve`` (the default) loads ``web.toml`` (``web.settings``), opens the page's own database in
 ``state_dir``, follows the station once a second (``web.tracker``) and serves the page
@@ -7,8 +8,9 @@ it there). It has the network and no laser: nothing it imports reaches the laser
 systemd unit (``deploy/laser-web.service``) gives it no devices.
 
 ``set-password`` asks for the page's password twice (or reads one line when standard input is
-not a terminal) and keeps its scrypt hash in the page's database. Run it over SSH as the page's
-own user; nobody can set the password from the network.
+not a terminal) and keeps its scrypt hash in the page's database. ``clear-password`` removes any
+stored password hash and switches the studio to passwordless mode. Run either as the page's own
+user (``laserweb``).
 
 - Logging goes to standard output, one line per record, for journald.
 - A configuration that cannot be used ends it at once with one sentence on standard error and
@@ -61,7 +63,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="The engraving station's web page (no laser: only the pedal fires).",
     )
     parser.add_argument("--config", default=DEFAULT_WEB_CONFIG, help="the page's configuration")
-    parser.add_argument("command", nargs="?", default="serve", choices=("serve", "set-password"))
+    parser.add_argument(
+        "command", nargs="?", default="serve", choices=("serve", "set-password", "clear-password")
+    )
     args = parser.parse_args(argv)
     try:
         config = load_web_config(args.config)
@@ -70,6 +74,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return CONFIG_ERROR_EXIT
     if args.command == "set-password":
         return _set_password(config)
+    if args.command == "clear-password":
+        return _clear_password(config)
     return _serve(config)
 
 
@@ -101,6 +107,21 @@ def _set_password(config: WebConfig) -> int:
     finally:
         store.close()
     sys.stdout.write("The web page's password is set.\n")
+    return 0
+
+
+def _clear_password(config: WebConfig) -> int:
+    try:
+        config.state_dir.mkdir(parents=True, exist_ok=True)
+        store = WebStore(config.state_dir / DATABASE_NAME)
+    except (OSError, sqlite3.Error) as exc:
+        sys.stderr.write(f"The page's folder {config.state_dir} cannot be used: {exc}.\n")
+        return CONFIG_ERROR_EXIT
+    try:
+        store.set_passwordless()
+    finally:
+        store.close()
+    sys.stdout.write("The web page now runs without a password.\n")
     return 0
 
 
@@ -151,7 +172,7 @@ def _serve(config: WebConfig) -> int:
         config.listen,
         config.port,
         station_file,
-        "" if config.require_password else " and no password (this machine only)",
+        "" if config.require_password else " with passwords disabled (require_password = false)",
     )
     try:
         while not stop.is_set():

@@ -203,7 +203,33 @@ class WebStore:
         self._db.execute("PRAGMA synchronous = FULL")
         self._db.executescript(_SCHEMA)
         self._ensure_preset_columns()
+        self._migrate_legacy_password()
         self._move_old_designs()
+
+    def _migrate_legacy_password(self) -> None:
+        row = self._db.execute("SELECT value FROM meta WHERE key = 'password'").fetchone()
+        if row is None:
+            return
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._db.execute(
+                "SELECT value FROM meta WHERE key = 'password_hash'"
+            ).fetchone()
+            if existing is None and str(row[0]):
+                self._db.execute(
+                    "INSERT INTO meta (key, value) VALUES ('password_hash', ?) "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    (str(row[0]),),
+                )
+                self._db.execute(
+                    "INSERT INTO meta (key, value) VALUES ('auth_mode', 'password') "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+                )
+            self._db.execute("DELETE FROM meta WHERE key = 'password'")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
 
     def _ensure_preset_columns(self) -> None:
         cols = {row[1] for row in self._db.execute("PRAGMA table_info(presets)").fetchall()}
@@ -222,17 +248,59 @@ class WebStore:
 
     # -------------------------------------------------------------------- password
 
-    def set_password_hash(self, text: str) -> None:
+    def auth_mode(self) -> str:
+        """Stored studio access mode: ``password``, ``none`` or ``unconfigured``."""
         with self._lock:
-            self._db.execute(
-                "INSERT INTO meta (key, value) VALUES ('password', ?) "
-                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                (text,),
+            rows = dict(
+                self._db.execute(
+                    "SELECT key, value FROM meta "
+                    "WHERE key IN ('password_hash', 'password', 'auth_mode')"
+                ).fetchall()
             )
+        if rows.get("password_hash") or rows.get("password"):
+            return "password"
+        if rows.get("auth_mode") == "none":
+            return "none"
+        return "unconfigured"
+
+    def set_password_hash(self, hashed: str) -> None:
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute(
+                    "INSERT INTO meta (key, value) VALUES ('password_hash', ?) "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    (hashed,),
+                )
+                self._db.execute(
+                    "INSERT INTO meta (key, value) VALUES ('auth_mode', 'password') "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+                )
+                self._db.execute("DELETE FROM meta WHERE key = 'password'")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
+
+    def set_passwordless(self) -> None:
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute("DELETE FROM meta WHERE key IN ('password_hash', 'password')")
+                self._db.execute(
+                    "INSERT INTO meta (key, value) VALUES ('auth_mode', 'none') "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+                )
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
 
     def password_hash(self) -> str | None:
         with self._lock:
-            row = self._db.execute("SELECT value FROM meta WHERE key = 'password'").fetchone()
+            row = self._db.execute("SELECT value FROM meta WHERE key = 'password_hash'").fetchone()
+            if row is None:
+                row = self._db.execute("SELECT value FROM meta WHERE key = 'password'").fetchone()
         return None if row is None else str(row[0])
 
     # ------------------------------------------------------------ red preview settings

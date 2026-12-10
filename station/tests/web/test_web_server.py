@@ -87,11 +87,13 @@ class Page:
         self.spool.ensure_layout()
         self.store = WebStore(tmp / "web.db")
         self.runner = FakeRunner()
+        self.netsetup_status = tmp / "netsetup-status.json"
         self.config = WebConfig(
             listen=listen,
             port=0,
             require_password=require_password,
             spool_dir=self.spool_dir,
+            netsetup_status=self.netsetup_status,
             state_dir=tmp,
         )
         settings = calibrated_settings(tmp)
@@ -227,7 +229,143 @@ def test_without_a_password_the_api_says_how_to_set_one(locked: Page) -> None:
     assert status == 503
     assert "set-password" in answer["error"]
     status, session = locked.json("GET", "/api/v1/session")
-    assert session == {"needed": True, "password_set": False, "valid": False}
+    assert session == {
+        "auth_mode": "unconfigured",
+        "needed": True,
+        "configured": False,
+        "password_set": False,
+        "valid": False,
+    }
+
+
+def test_first_boot_choose_passwordless_opens_studio(locked: Page) -> None:
+    status, headers, raw = locked.request("POST", "/api/v1/password", {"mode": "none"})
+    assert status == 200
+    assert json.loads(raw) == {"ok": True, "auth_mode": "none"}
+    assert "Set-Cookie" not in headers
+    status, session = locked.json("GET", "/api/v1/session")
+    assert session == {
+        "auth_mode": "none",
+        "needed": False,
+        "configured": True,
+        "password_set": False,
+        "valid": True,
+    }
+    assert locked.json("GET", "/api/v1/status")[0] == 200
+    status, setup = locked.json("GET", "/api/v1/setup")
+    assert status == 200
+    assert setup["web"]["auth_mode"] == "none"
+
+
+def test_first_boot_set_password_and_rotate_and_disable(locked: Page) -> None:
+    # Too-short password refused before storing anything.
+    status, answer = locked.json(
+        "POST", "/api/v1/password", {"mode": "password", "new_password": "short"}
+    )
+    assert status == 400
+    assert "at least 8" in answer["error"]
+    assert locked.store.auth_mode() == "unconfigured"
+
+    # First-boot password setup sets cookie and protects routes.
+    status, headers, raw = locked.request(
+        "POST", "/api/v1/password", {"mode": "password", "new_password": "correct horse"}
+    )
+    assert status == 200
+    assert json.loads(raw) == {"ok": True, "auth_mode": "password"}
+    first_cookie = headers["Set-Cookie"].split(";")[0].split("=", 1)[1]
+    assert "HttpOnly" in headers["Set-Cookie"]
+    assert "SameSite=Strict" in headers["Set-Cookie"]
+
+    # Without cookie: protected routes and password endpoint both refuse with 401.
+    assert locked.json("GET", "/api/v1/status")[0] == 401
+    status, answer = locked.json(
+        "POST", "/api/v1/password", {"mode": "none", "current_password": "correct horse"}
+    )
+    assert status == 401
+    assert answer["error"] == "Log in first."
+
+    # With cookie: wrong current password refused; right current password changes password
+    # and invalidates other active sessions.
+    other_session = locked.app._sessions.new()
+    locked.cookie = first_cookie
+    assert locked.json("GET", "/api/v1/status")[0] == 200
+    status, answer = locked.json(
+        "POST",
+        "/api/v1/password",
+        {"mode": "password", "current_password": "wrong horse", "new_password": "brand new pw"},
+    )
+    assert status == 401
+    assert answer["error"] == "Your current password is not right."
+
+    status, headers, raw = locked.request(
+        "POST",
+        "/api/v1/password",
+        {"mode": "password", "current_password": "correct horse", "new_password": "brand new pw"},
+    )
+    assert status == 200
+    assert json.loads(raw) == {"ok": True, "auth_mode": "password"}
+    second_cookie = headers["Set-Cookie"].split(";")[0].split("=", 1)[1]
+    assert second_cookie != first_cookie
+    assert locked.app._sessions.valid(first_cookie) is False
+    assert locked.app._sessions.valid(other_session) is False
+    locked.cookie = second_cookie
+    assert locked.json("GET", "/api/v1/status")[0] == 200
+
+    # Switch back to passwordless: expires cookie, clears sessions, opens studio.
+    status, headers, raw = locked.request(
+        "POST", "/api/v1/password", {"mode": "none", "current_password": "brand new pw"}
+    )
+    assert status == 200
+    assert json.loads(raw) == {"ok": True, "auth_mode": "none"}
+    assert "Max-Age=0" in headers["Set-Cookie"]
+    assert locked.app._sessions.valid(second_cookie) is False
+    locked.cookie = None
+    assert locked.json("GET", "/api/v1/status")[0] == 200
+    assert locked.json("GET", "/api/v1/setup")[1]["web"]["auth_mode"] == "none"
+
+
+def test_password_change_throttles_five_wrong_current_passwords(locked: Page) -> None:
+    locked.store.set_password_hash(hash_password("correct horse"))
+    locked.cookie = locked.app._sessions.new()
+    for _ in range(5):
+        status, answer = locked.json(
+            "POST", "/api/v1/password", {"mode": "none", "current_password": "wrong horse"}
+        )
+        assert status == 401
+        assert answer["error"] == "Your current password is not right."
+    status, answer = locked.json(
+        "POST", "/api/v1/password", {"mode": "none", "current_password": "correct horse"}
+    )
+    assert status == 429
+    assert "wait" in answer["error"]
+
+
+def test_passwordless_mode_can_enable_password_later(locked: Page) -> None:
+    locked.store.set_passwordless()
+    status, headers, raw = locked.request(
+        "POST", "/api/v1/password", {"mode": "password", "new_password": "fresh studio pw"}
+    )
+    assert status == 200
+    assert json.loads(raw) == {"ok": True, "auth_mode": "password"}
+    assert "Set-Cookie" in headers
+    assert locked.json("GET", "/api/v1/status")[0] == 401
+    locked.cookie = headers["Set-Cookie"].split(";")[0].split("=", 1)[1]
+    assert locked.json("GET", "/api/v1/status")[0] == 200
+
+
+def test_config_off_disables_password_endpoint_and_reports_auth_mode(page: Page) -> None:
+    status, session = page.json("GET", "/api/v1/session")
+    assert status == 200
+    assert session == {
+        "auth_mode": "config_off",
+        "needed": False,
+        "configured": True,
+        "password_set": False,
+        "valid": True,
+    }
+    status, answer = page.json("POST", "/api/v1/password", {"mode": "none"})
+    assert status == 409
+    assert "require_password = false" in answer["error"]
 
 
 def test_login_gives_a_session_that_the_api_needs(locked: Page) -> None:
@@ -459,6 +597,66 @@ def test_setup_shows_the_stations_settings_read_only(page: Page) -> None:
     assert answer["station"]["mode"] == "simulated"
     assert answer["station"]["materials"][0]["passes"][0]["power_pct"] == 80.0
     assert answer["web"]["listen"] == "127.0.0.1"
+    assert answer["web"]["auth_mode"] == "config_off"
+    assert answer["network"] is None
+
+
+def test_setup_reads_netsetup_status_leniently(page: Page) -> None:
+    page.netsetup_status.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mode": "connected",
+                "ssid": "ShopWiFi",
+                "ip4": "192.168.1.42",
+                "hostname": "laser-pi",
+                "lan_url": "http://laser-pi.local",
+                "connection": "wifi",
+                "portal_ip": "10.42.0.1",
+                "updated_at": "2026-12-10T10:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    status, answer = page.json("GET", "/api/v1/setup")
+    assert status == 200
+    assert answer["network"] == {
+        "mode": "connected",
+        "ssid": "ShopWiFi",
+        "ip4": "192.168.1.42",
+        "hostname": "laser-pi",
+        "lan_url": "http://laser-pi.local",
+        "connection": "wifi",
+    }
+
+    page.netsetup_status.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "mode": "hotspot",
+                "ssid": "B4-Laser-Setup",
+                "ip4": None,
+                "hostname": "laser-pi",
+                "lan_url": "http://laser-pi.local",
+                "connection": None,
+                "portal_ip": "10.42.0.1",
+                "updated_at": "2026-12-10T10:01:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    status, answer = page.json("GET", "/api/v1/setup")
+    assert status == 200
+    assert answer["network"]["mode"] == "hotspot"
+    assert answer["network"]["ip4"] is None
+    assert answer["network"]["connection"] is None
+
+    # Corrupt or oversized file never crashes /api/v1/setup.
+    page.netsetup_status.write_text("{not json", encoding="utf-8")
+    assert page.json("GET", "/api/v1/setup")[1]["network"] is None
+
+    page.netsetup_status.write_text("x" * 20_000, encoding="utf-8")
+    assert page.json("GET", "/api/v1/setup")[1]["network"] is None
 
 
 def test_the_original_upload_is_served_sandboxed(page: Page) -> None:
@@ -525,7 +723,19 @@ def test_the_page_refers_only_to_its_own_files_and_api() -> None:
 def test_the_page_has_one_design_section_and_no_try_out_page() -> None:
     """The editor is the Design section; the old upload-and-place form and A's page are gone."""
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    for hook in ('id="face"', 'id="editor"', 'id="dock"', 'id="context"', 'id="preview-bar"'):
+    for hook in (
+        'id="face"',
+        'id="editor"',
+        'id="dock"',
+        'id="context"',
+        'id="preview-bar"',
+        'id="onboarding"',
+        'id="onboard-none"',
+        'id="onboard-password-form"',
+        'id="access-network-card"',
+        'id="setup-network"',
+        'id="setup-access"',
+    ):
         assert html.count(hook) == 1, hook
     for old in ('id="file"', 'id="pos-x"', 'id="check-result"'):
         assert old not in html, old

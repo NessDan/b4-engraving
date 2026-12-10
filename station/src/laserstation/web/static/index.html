@@ -46,6 +46,37 @@
     <p id="login-error" class="error" role="alert"></p>
   </section>
 
+  <section id="onboarding" class="card onboarding" hidden aria-labelledby="onboarding-title">
+    <span class="icon i-shield login-mark" aria-hidden="true"></span>
+    <h2 id="onboarding-title">Choose Studio Access</h2>
+    <p class="note onboarding-lead">Pick how phones and laptops on your Wi-Fi open this studio. You can change this anytime in Presets &amp; Setup.</p>
+    <div class="access-choices">
+      <div class="access-option">
+        <div class="access-option-head">
+          <h3>No password</h3>
+          <span class="badge verified">Trusted home Wi-Fi</span>
+        </div>
+        <p class="access-copy">Anyone on your Wi-Fi can open the studio and queue red-dot previews. Only the physical foot pedal at the machine can fire the laser.</p>
+        <button type="button" id="onboard-none" class="wide">Continue without password</button>
+      </div>
+      <div class="access-option">
+        <div class="access-option-head">
+          <h3>Set a studio password</h3>
+          <span class="badge custom">Events &amp; shared Wi-Fi</span>
+        </div>
+        <p class="access-copy">Best for events or shared Wi-Fi. Require a password (8 or more characters) before anyone can open the studio or queue jobs.</p>
+        <form id="onboard-password-form" class="access-form">
+          <label for="onboard-password">Password</label>
+          <input id="onboard-password" type="password" autocomplete="new-password" minlength="8" required>
+          <label for="onboard-confirm">Confirm password</label>
+          <input id="onboard-confirm" type="password" autocomplete="new-password" minlength="8" required>
+          <button type="submit" id="onboard-save" class="primary wide">Save password &amp; open studio</button>
+        </form>
+      </div>
+    </div>
+    <p id="onboard-error" class="error" role="alert"></p>
+  </section>
+
   <div id="page-main" class="layout" hidden>
     <section id="station" class="card station">
       <div class="station-head">
@@ -521,6 +552,14 @@
       </div>
       <p class="note">Built-in presets start from <code>station.toml</code> defaults and can be edited directly (with one-click Reset back to defaults). Edits and custom presets are saved on the Pi across all devices.</p>
       <ul id="presets-list" class="presets-list"></ul>
+    </section>
+    <section id="access-network-card" class="card setup">
+      <div class="section-head">
+        <h2>Studio Access &amp; Network</h2>
+        <span id="access-mode-badge" class="badge" hidden></span>
+      </div>
+      <div id="setup-network"></div>
+      <div id="setup-access"></div>
     </section>
     <section class="card setup">
       <h2>Station setup</h2>

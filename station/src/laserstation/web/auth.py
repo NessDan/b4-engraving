@@ -1,7 +1,8 @@
 """The web page's password, its sessions, and the checks every request passes.
 
-- **One password**, set over SSH (``webd set-password``), kept as a salted scrypt hash in the
-  page's own database. Nobody can set it from the network.
+- **Optional studio password**, kept as a salted scrypt hash in the page's own database. The owner
+  picks passwordless LAN access or a password on first boot (or over SSH with ``webd set-password``
+  / ``webd clear-password``), and can change or toggle it later in Setup once signed in.
 - **Sessions** live in memory: a random token in an ``HttpOnly; SameSite=Strict`` cookie, kept
   here only as its SHA-256. They end after a week unused or a month in all, and when the
   service restarts.
@@ -131,6 +132,11 @@ class Sessions:
         if token:
             with self._lock:
                 self._known.pop(_key(token), None)
+
+    def clear(self) -> None:
+        """Invalidate every active session."""
+        with self._lock:
+            self._known.clear()
 
 
 def _key(token: str) -> str:

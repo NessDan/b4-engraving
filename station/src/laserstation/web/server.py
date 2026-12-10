@@ -10,9 +10,11 @@ Every request passes, in order:
 2. **A POST must come from the page**: header ``X-Laserweb: 1`` (a cross-site page cannot send
    it without a preflight this server never approves) and, when the browser sends one, this
    page's own ``Origin``; else 403.
-3. **With a password required**: none set yet is 503 with how to set one over SSH; outside the
-   page itself, ``health``, ``session``, ``login`` and ``logout``, a request needs a live session
-   cookie (``HttpOnly; SameSite=Strict``), else 401.
+3. **Studio access**: when ``require_password = true`` (default), unconfigured installations answer
+   503 on protected routes until configured via first-boot browser setup (``POST /api/v1/password``)
+   or ``webd`` CLI. In passwordless mode (``auth_mode = "none"``) or ``require_password = false``,
+   protected routes work without a login cookie; in password mode, protected routes need a live
+   session cookie (``HttpOnly; SameSite=Strict``), else 401.
 
 What the API can do is in ``ROUTES``. Nothing in it starts, arms, frames or fires anything, and
 nothing it writes carries power, speed or frequency: a job names a material, and the station's
@@ -56,7 +58,15 @@ from laserstation.spool import (
     check_passes,
     check_preview_settings,
 )
-from laserstation.web.auth import LoginThrottle, Sessions, host_allowed, origin_ok, verify_password
+from laserstation.web.auth import (
+    LoginThrottle,
+    Sessions,
+    hash_password,
+    host_allowed,
+    origin_ok,
+    password_problem,
+    verify_password,
+)
 from laserstation.web.runner import ChildError
 from laserstation.web.settings import WebConfig
 from laserstation.web.stationfile import LensInfo, MaterialInfo, PassInfo, StationSettings
@@ -73,6 +83,7 @@ from laserstation.web.tracker import StationView
 MAX_REQUESTS = 32
 REQUEST_TIMEOUT_S = 30.0
 MAX_JSON_BYTES = 65_536
+MAX_NETSETUP_STATUS_BYTES = 16_384
 MAX_COR_UPLOAD_BYTES = 131_072
 MAX_UPLOAD_BYTES = 5_000_000
 MAX_DESIGN_BYTES = 1_000_000
@@ -108,7 +119,8 @@ PAGE_POLICY = (
 )
 ARTWORK_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
 NO_PASSWORD = (
-    "No password is set yet. Set one over SSH: sudo -u laserweb env "
+    "Studio access is not configured yet. Open the page in a browser to choose passwordless "
+    "access or set a password, or set one over SSH: sudo -u laserweb env "
     "PYTHONPATH=/opt/laser-station/current/src python3 -m laserstation.webd "
     "--config /etc/laser-station/web.toml set-password"
 )
@@ -153,6 +165,7 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/session"),
     ("POST", "/api/v1/login"),
     ("POST", "/api/v1/logout"),
+    ("POST", "/api/v1/password"),
     ("GET", "/api/v1/status"),
     ("GET", "/api/v1/setup"),
     ("GET", "/api/v1/preview-settings"),
@@ -209,6 +222,7 @@ _PUBLIC = frozenset(
         "/api/v1/session",
         "/api/v1/login",
         "/api/v1/logout",
+        "/api/v1/password",
     }
 )
 
@@ -271,21 +285,60 @@ class WebApp:
 
     # ------------------------------------------------------------------------- sessions
 
+    def auth_mode(self) -> str:
+        if not self.config.require_password:
+            return "config_off"
+        return self._store.auth_mode()
+
     def password_set(self) -> bool:
         return self._store.password_hash() is not None
 
     def session_ok(self, token: str | None) -> bool:
-        return not self.config.require_password or self._sessions.valid(token)
+        mode = self.auth_mode()
+        if mode in ("config_off", "none"):
+            return True
+        if mode == "password":
+            return self._sessions.valid(token)
+        return False
 
     def session(self, token: str | None) -> dict[str, object]:
-        needed = self.config.require_password
+        mode = self.auth_mode()
+        if mode == "config_off":
+            return {
+                "auth_mode": "config_off",
+                "needed": False,
+                "configured": True,
+                "password_set": self.password_set(),
+                "valid": True,
+            }
+        if mode == "none":
+            return {
+                "auth_mode": "none",
+                "needed": False,
+                "configured": True,
+                "password_set": False,
+                "valid": True,
+            }
+        if mode == "password":
+            return {
+                "auth_mode": "password",
+                "needed": True,
+                "configured": True,
+                "password_set": True,
+                "valid": self._sessions.valid(token),
+            }
         return {
-            "needed": needed,
-            "password_set": self.password_set(),
-            "valid": self._sessions.valid(token) if needed else True,
+            "auth_mode": "unconfigured",
+            "needed": True,
+            "configured": False,
+            "password_set": False,
+            "valid": False,
         }
 
     def login(self, body: Mapping[str, object]) -> str:
+        mode = self.auth_mode()
+        if mode in ("config_off", "none"):
+            raise Refusal(409, "No password is required right now.")
         stored = self._store.password_hash()
         if stored is None:
             raise Refusal(503, NO_PASSWORD)
@@ -302,6 +355,53 @@ class WebApp:
 
     def logout(self, token: str | None) -> None:
         self._sessions.drop(token)
+
+    def set_access(
+        self, token: str | None, body: Mapping[str, object]
+    ) -> tuple[dict[str, object], str | None, bool]:
+        """Configure or update studio access. Returns ``(payload, new_token, expire_cookie)``."""
+        if not self.config.require_password:
+            raise Refusal(
+                409,
+                "Password settings are turned off in web.toml (require_password = false).",
+            )
+        with self._login_lock:
+            current = self._store.auth_mode()
+            if current == "password" and not self._sessions.valid(token):
+                raise Refusal(401, "Log in first.")
+            target_mode = body.get("mode")
+            if target_mode not in ("none", "password"):
+                raise Refusal(400, 'Choose mode "none" or "password".')
+            if current == "password":
+                stored = self._store.password_hash()
+                if stored is None:
+                    raise Refusal(503, NO_PASSWORD)
+                if not self._throttle.allowed():
+                    raise Refusal(429, "Too many wrong passwords: wait a minute, then try again.")
+                current_password = body.get("current_password")
+                if not isinstance(current_password, str) or not verify_password(
+                    current_password, stored
+                ):
+                    self._throttle.failed()
+                    raise Refusal(401, "Your current password is not right.")
+                self._throttle.succeeded()
+            if target_mode == "none":
+                self._store.set_passwordless()
+                self._sessions.clear()
+                _LOG.info("Studio access switched to passwordless mode.")
+                return {"ok": True, "auth_mode": "none"}, None, current == "password"
+            new_password = body.get("new_password")
+            if not isinstance(new_password, str):
+                raise Refusal(400, "Enter a new password.")
+            problem = password_problem(new_password)
+            if problem is not None:
+                raise Refusal(400, problem)
+            hashed = hash_password(new_password)
+            self._store.set_password_hash(hashed)
+            self._sessions.clear()
+            fresh = self._sessions.new()
+            _LOG.info("Studio password updated.")
+            return {"ok": True, "auth_mode": "password"}, fresh, False
 
     # --------------------------------------------------------------------------- reading
 
@@ -926,7 +1026,9 @@ class WebApp:
                 "port": self.config.port,
                 "allowed_hosts": list(self.config.allowed_hosts),
                 "require_password": self.config.require_password,
+                "auth_mode": self.auth_mode(),
             },
+            "network": _read_netsetup_status(self.config.netsetup_status),
             "inbox_waiting": waiting,
         }
 
@@ -1852,6 +1954,39 @@ def _file_name(header: str | None) -> str:
     return name or "artwork.svg"
 
 
+def _read_netsetup_status(path: Path) -> dict[str, object] | None:
+    """Read ``/run/laser-netsetup/status.json`` leniently; None when absent or invalid."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(MAX_NETSETUP_STATUS_BYTES + 1)
+    except OSError:
+        return None
+    if not raw or len(raw) > MAX_NETSETUP_STATUS_BYTES:
+        return None
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    mode = loaded.get("mode")
+    if mode not in ("hotspot", "connected"):
+        return None
+    ssid = loaded.get("ssid")
+    ip4 = loaded.get("ip4")
+    hostname = loaded.get("hostname")
+    lan_url = loaded.get("lan_url")
+    connection = loaded.get("connection")
+    return {
+        "mode": mode,
+        "ssid": ssid if isinstance(ssid, str) else "",
+        "ip4": ip4 if isinstance(ip4, str) and ip4 else None,
+        "hostname": hostname if isinstance(hostname, str) else "",
+        "lan_url": lan_url if isinstance(lan_url, str) else "",
+        "connection": connection if connection in ("wifi", "ethernet") else None,
+    }
+
+
 # ---------------------------------------------------------------------------------- HTTP
 
 _COMPILED = [
@@ -1911,10 +2046,11 @@ class Handler(BaseHTTPRequestHandler):
                 or not origin_ok(self.headers.get("Origin"), self.headers.get("Host"))
             ):
                 raise Refusal(403, "This request did not come from the page itself.")
-            if pattern not in _PUBLIC and app.config.require_password:
-                if not app.password_set():
+            if pattern not in _PUBLIC:
+                mode = app.auth_mode()
+                if mode == "unconfigured":
                     raise Refusal(503, NO_PASSWORD)
-                if not app.session_ok(self._token()):
+                if mode == "password" and not app.session_ok(self._token()):
                     raise Refusal(401, "Log in first.")
             self._route(pattern, groups)
         except Refusal as refusal:
@@ -1950,6 +2086,19 @@ class Handler(BaseHTTPRequestHandler):
             app.logout(self._token())
             cookie = f"{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
             self._send_json(200, {"ok": True}, {"Set-Cookie": cookie})
+        elif pattern == "/api/v1/password":
+            payload, token, expire = app.set_access(self._token(), self._json_body())
+            headers: dict[str, str] | None = None
+            if token is not None:
+                headers = {
+                    "Set-Cookie": (
+                        f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; "
+                        f"Max-Age={SESSION_COOKIE_MAX_AGE_S}"
+                    )
+                }
+            elif expire:
+                headers = {"Set-Cookie": f"{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"}
+            self._send_json(200, payload, headers)
         elif pattern == "/api/v1/status":
             self._send_json(200, app.status())
         elif pattern == "/api/v1/setup":

@@ -71,6 +71,17 @@ def test_a_dropped_or_unknown_session_is_not_valid() -> None:
     assert sessions.valid("") is False
 
 
+def test_clear_invalidates_every_active_session() -> None:
+    sessions = Sessions(clock=Clock())
+    first = sessions.new()
+    second = sessions.new()
+    sessions.clear()
+    assert sessions.valid(first) is False
+    assert sessions.valid(second) is False
+    fresh = sessions.new()
+    assert sessions.valid(fresh) is True
+
+
 def test_the_oldest_session_goes_when_there_are_too_many() -> None:
     clock = Clock()
     sessions = Sessions(clock=clock, max_sessions=2)

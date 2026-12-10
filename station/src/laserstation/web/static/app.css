@@ -2556,6 +2556,140 @@ button.small {
   overflow-wrap: anywhere;
 }
 
+/* ----------------------------------------------------- first-boot onboarding & access */
+
+.onboarding {
+  max-width: 720px;
+  margin: 5vh auto 0;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+
+.onboarding h2 {
+  font-size: 1.45rem;
+  margin-bottom: var(--s2);
+}
+
+.onboarding-lead {
+  max-width: 52ch;
+  margin: 0 auto var(--s4);
+}
+
+.access-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  text-align: left;
+}
+
+@media (min-width: 680px) {
+  .access-choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.access-option {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-input);
+  background: var(--bg);
+}
+
+.access-option-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.access-option h3 {
+  margin: 0;
+  font: 650 1rem/1.25 var(--sans);
+  text-transform: none;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.access-copy {
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.access-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.access-form label {
+  margin-top: var(--s1);
+}
+
+.access-form input {
+  margin-top: 0;
+}
+
+.access-form button {
+  margin-top: var(--s2);
+}
+
+.access-card-form {
+  max-width: 420px;
+  margin-top: var(--s3);
+}
+
+.access-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  margin-top: var(--s3);
+}
+
+@media (min-width: 720px) {
+  .access-panels {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.access-subcard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-input);
+  background: var(--bg);
+}
+
+.access-subcard h4 {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+
+#setup-network:empty {
+  display: none;
+}
+
+#setup-network h3 {
+  margin-top: var(--s2);
+}
+
+#setup-access h3 {
+  margin-top: var(--s4);
+}
+
+#setup-network:empty + #setup-access h3 {
+  margin-top: var(--s2);
+}
+
 /* --------------------------------------------------------------------------- setup */
 
 .setup {

@@ -4,9 +4,10 @@ Installed as ``/etc/laser-station/web.toml``; the example is ``station/config/we
 A key that is missing takes its default, and unknown keys are ignored. A value of the wrong
 type or out of range is a ``ConfigError`` that names the key and the file.
 
-The page listens on ``127.0.0.1`` unless the owner opens it to the home network. Without a
-password it may listen only on this machine: ``require_password = false`` is refused for any
-address that is not loopback.
+The page listens on ``127.0.0.1`` unless the owner opens it to the home network. By default
+``require_password = true``, letting the owner pick passwordless LAN access or set a studio
+password on first boot (or via ``webd set-password`` / ``webd clear-password``). Setting
+``require_password = false`` disables password protection on any listen address.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ MAX_CONFIG_BYTES = 100_000
 
 _HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOST = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
-_PATH_KEYS = ("spool_dir", "run_status", "station_config", "state_dir")
+_PATH_KEYS = ("spool_dir", "run_status", "netsetup_status", "station_config", "state_dir")
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ class WebConfig:
     require_password: bool = True
     spool_dir: Path = Path("/var/spool/laser-station")
     run_status: Path = Path("/run/laser-station/status.json")
+    netsetup_status: Path = Path("/run/laser-netsetup/status.json")
     station_config: Path = Path("/etc/laser-station/station.toml")
     state_dir: Path = Path("/var/lib/laser-web")
 
@@ -69,18 +71,13 @@ def web_config_from_dict(document: Mapping[str, object], *, source: str) -> WebC
     """Check a parsed ``web.toml``. ``source`` names the file in messages."""
     defaults = WebConfig()
     listen = document.get("listen", defaults.listen)
-    address = _address(listen, source)
+    _address(listen, source)
     port = document.get("port", defaults.port)
     if type(port) is not int or not 1 <= port <= 65535:
         raise ConfigError(f"port in {source} must be a whole number from 1 to 65535.")
     require_password = document.get("require_password", defaults.require_password)
     if type(require_password) is not bool:
         raise ConfigError(f"require_password in {source} must be true or false.")
-    if not require_password and not address.is_loopback:
-        raise ConfigError(
-            f"require_password in {source} may be false only when listen is 127.0.0.1 or ::1: "
-            "on the network the page needs a password."
-        )
     paths = {key: _path(document, key, getattr(defaults, key), source) for key in _PATH_KEYS}
     return WebConfig(
         listen=str(listen),

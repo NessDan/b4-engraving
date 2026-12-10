@@ -177,11 +177,58 @@ def test_prune_drops_old_drafts_but_keeps_jobs_and_artwork(store: WebStore) -> N
 def test_the_password_hash_is_kept_across_reopening(tmp_path: Path) -> None:
     first = WebStore(tmp_path / "web.db")
     assert first.password_hash() is None
+    assert first.auth_mode() == "unconfigured"
     first.set_password_hash("scrypt$1$2$3$aa$bb")
+    assert first.auth_mode() == "password"
     first.close()
     second = WebStore(tmp_path / "web.db")
     assert second.password_hash() == "scrypt$1$2$3$aa$bb"
+    assert second.auth_mode() == "password"
     second.close()
+
+
+def test_auth_mode_transitions_and_persists_meta_keys(tmp_path: Path) -> None:
+    import sqlite3  # noqa: PLC0415
+
+    db_path = tmp_path / "web.db"
+    store = WebStore(db_path)
+    try:
+        assert store.auth_mode() == "unconfigured"
+        store.set_passwordless()
+        assert store.auth_mode() == "none"
+        assert store.password_hash() is None
+
+        store.set_password_hash("scrypt$1$2$3$cc$dd")
+        assert store.auth_mode() == "password"
+        assert store.password_hash() == "scrypt$1$2$3$cc$dd"
+
+        store.set_passwordless()
+        assert store.auth_mode() == "none"
+        assert store.password_hash() is None
+    finally:
+        store.close()
+
+    raw = sqlite3.connect(str(db_path))
+    try:
+        meta = dict(raw.execute("SELECT key, value FROM meta").fetchall())
+        assert meta == {"auth_mode": "none"}
+    finally:
+        raw.close()
+
+    reopened = WebStore(db_path)
+    try:
+        assert reopened.auth_mode() == "none"
+        assert reopened.password_hash() is None
+        reopened.set_password_hash("scrypt$1$2$3$ee$ff")
+    finally:
+        reopened.close()
+
+    raw = sqlite3.connect(str(db_path))
+    try:
+        meta = dict(raw.execute("SELECT key, value FROM meta").fetchall())
+        assert meta == {"password_hash": "scrypt$1$2$3$ee$ff", "auth_mode": "password"}
+    finally:
+        raw.close()
 
 
 def test_every_change_is_on_disk_before_it_returns(store: WebStore) -> None:
@@ -277,6 +324,7 @@ def test_an_old_database_gains_the_designs_table_on_open(tmp_path: Path) -> None
     opened = WebStore(path)
     try:
         assert opened.password_hash() == "kept"
+        assert opened.auth_mode() == "password"
         assert opened.add_design("new", DESIGN_TEXT) is not None
     finally:
         opened.close()

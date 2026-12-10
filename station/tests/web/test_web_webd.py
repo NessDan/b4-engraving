@@ -68,7 +68,23 @@ def test_set_password_from_standard_input_keeps_a_hash_that_verifies(tmp_path: P
     assert done.returncode == 0, done.stderr
     store = WebStore(tmp_path / "state" / "web.db")
     try:
+        assert store.auth_mode() == "password"
         assert verify_password("correct horse", store.password_hash() or "")
+    finally:
+        store.close()
+
+
+def test_clear_password_switches_store_to_passwordless(tmp_path: Path) -> None:
+    config = write_config(tmp_path)
+    first = webd("--config", str(config), "set-password", stdin="correct horse\n")
+    assert first.returncode == 0, first.stderr
+    done = webd("--config", str(config), "clear-password")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "The web page now runs without a password.\n"
+    store = WebStore(tmp_path / "state" / "web.db")
+    try:
+        assert store.password_hash() is None
+        assert store.auth_mode() == "none"
     finally:
         store.close()
 
@@ -81,10 +97,10 @@ def test_a_short_password_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_bad_configuration_exits_with_2_naming_the_key(tmp_path: Path) -> None:
-    config = write_config(tmp_path, start_button="true")
+    config = write_config(tmp_path, port="99999")
     done = webd("--config", str(config))
     assert done.returncode == 2
-    assert "start_button" in done.stderr
+    assert "port" in done.stderr
     assert "Traceback" not in done.stderr
 
 
