@@ -306,6 +306,7 @@ if [ -f "$MNT/var/lib/dbus/machine-id" ] && [ ! -L "$MNT/var/lib/dbus/machine-id
     rm -f "$MNT/var/lib/dbus/machine-id"
 fi
 rm -f "$MNT/etc/ssh/ssh_host_"*
+rm -f "$MNT/var/lib/laser-web/web.db"*
 rm -rf "$MNT/tmp/release" "$MNT/root/.cache" "$MNT/var/lib/apt/lists/"*
 if [ -d "$MNT/run" ]; then
     find "$MNT/run" -mindepth 1 -delete

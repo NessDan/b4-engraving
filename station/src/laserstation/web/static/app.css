@@ -1105,8 +1105,21 @@ label select {
   }
 }
 
-.design-alert {
+.design-alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
   margin: var(--s2) 0 0;
+}
+
+.design-alert-row[hidden] {
+  display: none;
+}
+
+.design-alert {
+  margin: 0;
   color: var(--danger);
   font-size: 0.88rem;
   font-weight: 600;

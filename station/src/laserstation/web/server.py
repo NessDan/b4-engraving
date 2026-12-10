@@ -462,6 +462,7 @@ class WebApp:
         )
         return {
             "version": __version__,
+            "store_id": self._store.store_id(),
             "station": self._view().to_json(),
             "materials": materials,
             "limits": dict(settings.plan_limits),

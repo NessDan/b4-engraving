@@ -481,6 +481,70 @@
     return { x: Math.round((o.x + dx) * 1000) / 1000, y: Math.round((o.y + dy) * 1000) / 1000 };
   }
 
+  /* Moves (and uniformly scales down, only if larger than the engrave window) an object so its
+     entire rotated box lies inside the face's engrave window. Preserves o.id. */
+  function fitInsideFace(o, face, fonts) {
+    const W = face.width_mm;
+    const H = face.height_mm;
+    const win = face.window_mm || [0, 0, W, H];
+    const winW = Math.max(0.1, win[2] - win[0]);
+    const winH = Math.max(0.1, win[3] - win[1]);
+    const inset = Math.min(SNAP_INSET, winW / 4, winH / 4);
+    const padded = [win[0] + inset, win[1] + inset, win[2] - inset, win[3] - inset];
+    const tight = [
+      win[0] + Math.min(0.01, winW / 10),
+      win[1] + Math.min(0.01, winH / 10),
+      win[2] - Math.min(0.01, winW / 10),
+      win[3] - Math.min(0.01, winH / 10),
+    ];
+    const padW = Math.max(0.1, padded[2] - padded[0]);
+    const padH = Math.max(0.1, padded[3] - padded[1]);
+    const tightW = Math.max(0.1, tight[2] - tight[0]);
+    const tightH = Math.max(0.1, tight[3] - tight[1]);
+
+    let next = normalise(o, fonts);
+    next.id = o.id;
+    let ext = extent(corners(next, fonts));
+    let bw = ext[2] - ext[0];
+    let bh = ext[3] - ext[1];
+
+    if (bw > padW || bh > padH) {
+      const scale = Math.min(padW / Math.max(bw, 0.01), padH / Math.max(bh, 0.01));
+      if (isFinite(scale) && scale > 0 && scale < 1) {
+        next = resized(next, scale, scale, fonts);
+        next.id = o.id;
+        ext = extent(corners(next, fonts));
+        bw = ext[2] - ext[0];
+        bh = ext[3] - ext[1];
+      }
+    }
+    if (bw > tightW || bh > tightH) {
+      const scale2 = Math.min(tightW / Math.max(bw, 0.01), tightH / Math.max(bh, 0.01));
+      if (isFinite(scale2) && scale2 > 0 && scale2 < 1) {
+        next = resized(next, scale2, scale2, fonts);
+        next.id = o.id;
+        ext = extent(corners(next, fonts));
+        bw = ext[2] - ext[0];
+        bh = ext[3] - ext[1];
+      }
+    }
+
+    const lim = bw <= padW + 1e-6 && bh <= padH + 1e-6 ? padded : tight;
+    let dx = 0;
+    if (bw > lim[2] - lim[0]) dx = (lim[0] + lim[2]) / 2 - (ext[0] + ext[2]) / 2;
+    else if (ext[0] < lim[0]) dx = lim[0] - ext[0];
+    else if (ext[2] > lim[2]) dx = lim[2] - ext[2];
+
+    let dy = 0;
+    if (bh > lim[3] - lim[1]) dy = (lim[1] + lim[3]) / 2 - (ext[1] + ext[3]) / 2;
+    else if (ext[1] < lim[1]) dy = lim[1] - ext[1];
+    else if (ext[3] > lim[3]) dy = lim[3] - ext[3];
+
+    next.x = Math.round((next.x + dx) * 1000) / 1000;
+    next.y = Math.round((next.y + dy) * 1000) / 1000;
+    return next;
+  }
+
   /* The nearest snap, each way, of a box [x0, y0, x1, y1] within tolerance mm:
      {dx, dy, gx, gy}, where gx, gy are the guide lines to show (null when not snapped). */
   function snap(b, candidates, tolerance) {
@@ -886,7 +950,7 @@
     const onChange = options.onChange || function () {};
     const onSnap = options.onSnap || null; // called when a dragged object snaps to a centre line
     const onDoubleTap = options.onDoubleTap || null; // called with an object's id, on the second tap's lift
-    const storageKey = options.storageKey || null;
+    let storageKey = options.storageKey || null;
     // called with one plain sentence when the editor refuses or loses something
     const onNote = options.onNote || null;
     function tell(sentence) {
@@ -2077,38 +2141,61 @@
       );
     }
 
-    drawPart();
-    if (storageKey) {
+    function loadFromStorage(key) {
+      if (!key) return;
       let kept = null;
       try {
-        kept = root.localStorage.getItem(storageKey);
+        kept = root.localStorage.getItem(key);
       } catch (error) {
         // storage is blocked: the design lives in the page only
       }
-      if (kept) {
-        let parsed;
-        let result = { kept: 0, dropped: 0, damaged: true };
-        try {
-          parsed = JSON.parse(kept);
-        } catch (error) {
-          parsed = undefined;
+      if (!kept) return;
+      let parsed;
+      let result = { kept: 0, dropped: 0, damaged: true };
+      try {
+        parsed = JSON.parse(kept);
+      } catch (error) {
+        parsed = undefined;
+      }
+      if (parsed !== undefined) result = load(parsed);
+      if (result.damaged) {
+        tell("The design kept in this browser could not be read, so the work area starts empty.");
+      } else {
+        const notes = loadNotes(result);
+        if (result.dropped) {
+          notes.unshift(
+            result.dropped === 1
+              ? "One thing of the design kept in this browser could not be read, so it was left out."
+              : result.dropped + " things of the design kept in this browser could not be read, so they were left out."
+          );
         }
-        if (parsed !== undefined) result = load(parsed);
-        if (result.damaged) {
-          tell("The design kept in this browser could not be read, so the work area starts empty.");
-        } else {
-          const notes = loadNotes(result);
-          if (result.dropped) {
-            notes.unshift(
-              result.dropped === 1
-                ? "One thing of the design kept in this browser could not be read, so it was left out."
-                : result.dropped + " things of the design kept in this browser could not be read, so they were left out."
-            );
-          }
-          if (notes.length) tell(notes.join(" "));
-        }
+        if (notes.length) tell(notes.join(" "));
       }
     }
+
+    function openStorage(nextKey) {
+      storageKey = nextKey || null;
+      if (storageKey) loadFromStorage(storageKey);
+    }
+
+    function setStorageKey(nextKey) {
+      storageKey = nextKey || null;
+      if (storageKey) save();
+    }
+
+    function bringInside() {
+      const outsideIds = objects.filter((o) => isOutside(o, face, fonts)).map((o) => o.id);
+      if (!outsideIds.length) return 0;
+      const targetSet = new Set(outsideIds);
+      change(() => {
+        objects = objects.map((o) => (targetSet.has(o.id) ? fitInsideFace(o, face, fonts) : o));
+        if (outsideIds.length === 1) selectedId = outsideIds[0];
+      });
+      return outsideIds.length;
+    }
+
+    drawPart();
+    if (storageKey) loadFromStorage(storageKey);
     render();
 
     ready = true;
@@ -2214,6 +2301,9 @@
       },
       design,
       load,
+      openStorage,
+      setStorageKey,
+      bringInside,
       toSVG: () => compose(design(), face, fonts),
       colours: () => colours(design()),
       showPreview,
@@ -2252,6 +2342,7 @@
     coverage,
     roughSeconds,
     alignTo,
+    fitInsideFace,
     snapGrid,
     GRID_MM,
     ZOOM_MAX,

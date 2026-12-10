@@ -579,6 +579,9 @@ def test_status_combines_the_station_the_materials_and_the_jobs(page: Page) -> N
     job = queued(page)
     status, answer = page.json("GET", "/api/v1/status")
     assert status == 200
+    assert isinstance(answer["store_id"], str)
+    assert re.fullmatch(r"[0-9a-f]{16}", answer["store_id"])
+    assert answer["store_id"] == page.store.store_id()
     assert answer["station"]["message"] == "Nothing to engrave."
     assert [m["name"] for m in answer["materials"]] == ["gold", "black", "steel", "brass"]
     assert answer["materials"][0]["calibrated"] is True

@@ -1078,6 +1078,58 @@ def test_align_puts_edges_on_the_inset_window_and_centres_on_the_faces_lines(
     assert upright["bottom"]["y"] == pytest.approx(52 - 1.5 - 5)
 
 
+def test_fit_inside_face_recovers_off_canvas_and_oversized_objects(tmp_path: Path) -> None:
+    """Objects placed on a 200x200 mm lens (or larger than a 90x90 mm lens) move cleanly inside."""
+    face = {"width_mm": 90, "height_mm": 90, "window_mm": [1, 1, 89, 89]}
+    objects = [
+        {
+            "id": "o1",
+            "type": "text",
+            "x": 100,
+            "y": 100,
+            "rot": 0,
+            "text": "HELLO",
+            "font": "plex-bold",
+            "size": 10,
+        },
+        {"id": "o2", "type": "stamp", "x": 140, "y": 120, "rot": 30, "stamp": "star", "size": 16},
+        {
+            "id": "o3",
+            "type": "shape",
+            "kind": "rect",
+            "x": 100,
+            "y": 100,
+            "rot": 45,
+            "w": 160,
+            "h": 40,
+            "filled": True,
+            "stroke": 1,
+        },
+        {
+            "id": "o4",
+            "type": "shape",
+            "kind": "rect",
+            "x": -30,
+            "y": 45,
+            "rot": 0,
+            "w": 20,
+            "h": 10,
+            "filled": True,
+            "stroke": 1,
+        },
+    ]
+    source = tmp_path / "fit_inside.json"
+    source.write_text(json.dumps({"face": face, "objects": objects}), encoding="utf-8")
+    results = json.loads(node("fit_inside.cjs", str(source)))
+    assert len(results) == len(objects)
+    for original, res in zip(objects, results, strict=True):
+        assert res["before"] is True, original["id"]
+        assert res["after"] is False, (original["id"], res["moved"])
+        assert res["moved"]["id"] == original["id"]
+    # Oversized 160x40 rotated rectangle was scaled down so its rotated box fits inside 88x88 mm.
+    assert results[2]["moved"]["w"] < 160
+
+
 # --------------------------------------------------------------------------------------- grid
 
 

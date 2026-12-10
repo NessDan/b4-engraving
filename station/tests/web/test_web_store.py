@@ -211,7 +211,8 @@ def test_auth_mode_transitions_and_persists_meta_keys(tmp_path: Path) -> None:
     raw = sqlite3.connect(str(db_path))
     try:
         meta = dict(raw.execute("SELECT key, value FROM meta").fetchall())
-        assert meta == {"auth_mode": "none"}
+        assert meta["auth_mode"] == "none"
+        assert set(meta) == {"auth_mode", "store_id"}
     finally:
         raw.close()
 
@@ -226,7 +227,9 @@ def test_auth_mode_transitions_and_persists_meta_keys(tmp_path: Path) -> None:
     raw = sqlite3.connect(str(db_path))
     try:
         meta = dict(raw.execute("SELECT key, value FROM meta").fetchall())
-        assert meta == {"password_hash": "scrypt$1$2$3$ee$ff", "auth_mode": "password"}
+        assert meta["password_hash"] == "scrypt$1$2$3$ee$ff"
+        assert meta["auth_mode"] == "password"
+        assert set(meta) == {"password_hash", "auth_mode", "store_id"}
     finally:
         raw.close()
 
@@ -474,3 +477,32 @@ def test_reset_auth_returns_password_and_passwordless_back_to_unconfigured(
     store.reset_auth()
     assert store.auth_mode() == "unconfigured"
     assert store.password_hash() is None
+
+
+def test_store_id_is_persistent_unique_and_rotates_on_reset_auth(tmp_path: Path) -> None:
+    path_a = tmp_path / "a.db"
+    path_b = tmp_path / "b.db"
+    store_a = WebStore(path_a)
+    try:
+        first_id = store_a.store_id()
+        assert len(first_id) == 16
+        assert all(ch in "0123456789abcdef" for ch in first_id)
+    finally:
+        store_a.close()
+
+    reopened = WebStore(path_a)
+    try:
+        assert reopened.store_id() == first_id
+        reopened.reset_auth()
+        rotated_id = reopened.store_id()
+        assert len(rotated_id) == 16
+        assert all(ch in "0123456789abcdef" for ch in rotated_id)
+        assert rotated_id != first_id
+    finally:
+        reopened.close()
+
+    store_b = WebStore(path_b)
+    try:
+        assert store_b.store_id() not in {first_id, rotated_id}
+    finally:
+        store_b.close()

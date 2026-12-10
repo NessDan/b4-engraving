@@ -151,6 +151,7 @@ function paintPart(node, palette) {
 const state = {
   tab: "main",
   paused: false,
+  storeId: "",
   jobsKey: "",
   jobs: [],
   face: { width_mm: 90, height_mm: 90, window_mm: [1, 1, 89, 89] },
@@ -468,6 +469,7 @@ function showUnreachable(message) {
 
 function render(data) {
   $("version").textContent = `Version ${data.version}`;
+  state.storeId = typeof data.store_id === "string" ? data.store_id : "";
   state.face = data.face;
   state.materials = data.materials;
   state.limits = data.limits || {};
@@ -497,6 +499,7 @@ function render(data) {
     window.LaserLenses.updateActivePill(data.active_lens);
   }
   applyFace();
+  syncDraftStorage();
   renderJobs(data.jobs);
   renderMaterials(data.settings_error);
   renderStation(data.station);
@@ -840,6 +843,7 @@ const design = {
   following: false,
   faceKey: "",
   paletteKey: "",
+  storageKey: "",
   lostCheck: 0,
 };
 
@@ -985,6 +989,62 @@ async function retryFonts() {
   onDesignChange(design.editor.state());
 }
 
+const DRAFT_KEY_PREFIX = "laserweb-design:";
+const LEGACY_DRAFT_KEY = "laserweb-design";
+const MAX_STORED_DRAFTS = 8;
+
+function draftStorageKey(storeId) {
+  return storeId ? `${DRAFT_KEY_PREFIX}${storeId}` : "";
+}
+
+function pruneDraftStorage(activeKey) {
+  try {
+    window.localStorage.removeItem(LEGACY_DRAFT_KEY);
+    const others = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(DRAFT_KEY_PREFIX) && k !== activeKey) others.push(k);
+    }
+    const excess = others.length + (activeKey ? 1 : 0) - MAX_STORED_DRAFTS;
+    for (let i = 0; i < excess; i += 1) {
+      window.localStorage.removeItem(others[i]);
+    }
+  } catch (error) {
+    // storage blocked: ignore
+  }
+}
+
+function preloadDraftFonts(key) {
+  if (!key) return Promise.resolve();
+  try {
+    const kept = window.localStorage.getItem(key);
+    const parsed = kept ? JSON.parse(kept) : null;
+    // without the list, the fonts it names stay as they are (shown in Plex Mono) rather than
+    // being rewritten to Plex Mono and saved so
+    if (parsed && !fonts.list.length) LaserEditor.installFonts(LaserEditor.fontsOf(parsed));
+    if (parsed) return loadFacesOf(parsed);
+  } catch (error) {
+    // unreadable or blocked: the editor says so itself, and a face that failed shows in Plex Mono
+  }
+  return Promise.resolve();
+}
+
+function syncDraftStorage() {
+  if (!design.editor || !state.storeId) return;
+  const key = draftStorageKey(state.storeId);
+  if (!key || key === design.storageKey) return;
+  design.storageKey = key;
+  pruneDraftStorage(key);
+  if (design.editor.state().empty) {
+    preloadDraftFonts(key);
+    design.editor.openStorage(key);
+    onDesignChange(design.editor.state());
+    dropLostImports();
+  } else {
+    design.editor.setStorageKey(key);
+  }
+}
+
 async function startDesign() {
   bindDesign();
   $("fonts-retry").addEventListener("click", retryFonts);
@@ -993,16 +1053,13 @@ async function startDesign() {
   } catch (error) {
     showFontTrouble(true);
   }
-  // the design kept in this browser opens in its own fonts: fetched before the editor reads it
-  try {
-    const kept = window.localStorage.getItem("laserweb-design");
-    const parsed = kept ? JSON.parse(kept) : null;
-    // without the list, the fonts it names stay as they are (shown in Plex Mono) rather than
-    // being rewritten to Plex Mono and saved so
-    if (parsed && !fonts.list.length) LaserEditor.installFonts(LaserEditor.fontsOf(parsed));
-    if (parsed) await loadFacesOf(parsed);
-  } catch (error) {
-    // unreadable or blocked: the editor says so itself, and a face that failed shows in Plex Mono
+  // Scope the browser draft to this Pi's web.db store_id so a fresh SD card or second Pi on
+  // laser-pi.local never inherits stale objects from another machine or lens size.
+  const initialKey = draftStorageKey(state.storeId);
+  if (initialKey) {
+    design.storageKey = initialKey;
+    pruneDraftStorage(initialKey);
+    await preloadDraftFonts(initialKey);
   }
   design.faceKey = JSON.stringify(state.face);
   design.paletteKey = JSON.stringify(currentPalette());
@@ -1011,7 +1068,7 @@ async function startDesign() {
     face: state.face,
     fonts: design.fonts,
     palette: currentPalette(),
-    storageKey: "laserweb-design",
+    storageKey: initialKey || null,
     grid: gridKept(),
     onView: renderZoom,
     onChange: onDesignChange,
@@ -1041,6 +1098,7 @@ async function startDesign() {
   buildTiles();
   $("face").addEventListener("error", () => dropLostImports(), true);
   dropLostImports();
+  syncDraftStorage();
 }
 
 // Zoom: + and - by half again, Fit back to the whole work area; the editor keeps the view.
@@ -2217,12 +2275,15 @@ function setAlert(text) {
 function renderAlert(s) {
   const node = $("design-alert");
   let text = design.alert;
-  if (!text && s.outside && !s.preview) {
+  const showBringInside = Boolean(!text && s.outside && !s.preview);
+  if (showBringInside) {
     text =
       s.outside === 1
         ? "One thing is outside the engrave area. Move it inside the dashed line."
         : `${s.outside} things are outside the engrave area. Move them inside the dashed line.`;
   }
+  $("design-alert-row").hidden = !text;
+  $("bring-inside").hidden = !showBringInside;
   setText(node, text);
 }
 
@@ -2768,6 +2829,9 @@ function bindDesign() {
   bindLabel();
   bindPreview();
   bindSaved();
+  $("bring-inside").addEventListener("click", () => {
+    if (design.editor) design.editor.bringInside();
+  });
 }
 
 // --------------------------------------------------------- designs you can come back to

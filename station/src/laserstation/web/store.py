@@ -192,6 +192,10 @@ class Check:
     report: dict[str, object]
 
 
+def _valid_store_id(value: str) -> bool:
+    return len(value) == 16 and all(ch in "0123456789abcdef" for ch in value)
+
+
 class WebStore:
     """See the module docstring."""
 
@@ -205,6 +209,32 @@ class WebStore:
         self._ensure_preset_columns()
         self._migrate_legacy_password()
         self._move_old_designs()
+        self._ensure_store_id()
+
+    def _ensure_store_id(self) -> None:
+        row = self._db.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
+        if row is not None and _valid_store_id(str(row[0])):
+            return
+        fresh = secrets.token_hex(8)
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            existing = self._db.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
+            if existing is None or not _valid_store_id(str(existing[0])):
+                self._db.execute(
+                    "INSERT INTO meta (key, value) VALUES ('store_id', ?) "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    (fresh,),
+                )
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+
+    def store_id(self) -> str:
+        """Random 16-hex-char identifier unique to this ``web.db`` instance."""
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
+        return str(row[0]) if row is not None else ""
 
     def _migrate_legacy_password(self) -> None:
         row = self._db.execute("SELECT value FROM meta WHERE key = 'password'").fetchone()
@@ -297,11 +327,17 @@ class WebStore:
             self._db.execute("COMMIT")
 
     def reset_auth(self) -> None:
+        fresh_id = secrets.token_hex(8)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 self._db.execute(
                     "DELETE FROM meta WHERE key IN ('password_hash', 'password', 'auth_mode')"
+                )
+                self._db.execute(
+                    "INSERT INTO meta (key, value) VALUES ('store_id', ?) "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    (fresh_id,),
                 )
             except BaseException:
                 self._db.execute("ROLLBACK")
