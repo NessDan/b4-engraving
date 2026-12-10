@@ -72,6 +72,12 @@ mv "$dest.tmp" "$dest"
 ln -sfn "$dest" /opt/laser-station/current.new
 mv -T /opt/laser-station/current.new /opt/laser-station/current
 
+if [ ! -d /run/systemd/system ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 -c 'import re, sys, svgelements; sys.exit(tuple(int(n) for n in re.findall(r"\d+", svgelements.SVGELEMENTS_VERSION)[:3]) < (1, 9, 6))'
+    echo "Offline image build (no live systemd): release $version installed for first boot."
+    exit 0
+fi
+
 systemctl restart laser-station.service
 # The web page reads its private copy of station.toml when it starts, so this restart is also
 # how a new station.toml reaches it. A Pi without the page (before bootstrap.sh) skips it.

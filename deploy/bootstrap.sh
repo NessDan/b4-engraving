@@ -55,6 +55,10 @@ echo "3/7  The screen's SPI bus"
 # panel itself from user space through /dev/spidev0.0.
 if [ -e /dev/spidev0.0 ]; then
     echo "     SPI is already on: /dev/spidev0.0 is there."
+elif [ ! -d /run/systemd/system ] && [ -f /boot/firmware/config.txt ]; then
+    sed -i 's/^#*dtparam=spi=.*/dtparam=spi=on/' /boot/firmware/config.txt
+    grep -qx 'dtparam=spi=on' /boot/firmware/config.txt || echo 'dtparam=spi=on' >> /boot/firmware/config.txt
+    echo "     Switched SPI on in /boot/firmware/config.txt for first boot."
 elif command -v raspi-config >/dev/null 2>&1; then
     raspi-config nonint do_spi 0
     echo "     Switched SPI on with raspi-config: dtparam=spi=on in the boot configuration."
@@ -71,12 +75,12 @@ fi
 echo "4/7  Folders"
 install -d -m 0755 -o root -g root /opt/laser-station /opt/laser-station/releases /etc/laser-station
 install -m 0644 "$here/laser-station.tmpfiles.conf" /etc/tmpfiles.d/laser-station.conf
-systemd-tmpfiles --create /etc/tmpfiles.d/laser-station.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/laser-station.conf || [ ! -d /run/systemd/system ]
 
 echo "5/7  USB and lamp rules"
 install -m 0644 "$here/70-laser-station.rules" /etc/udev/rules.d/70-laser-station.rules
-udevadm control --reload
-udevadm trigger --action=add --subsystem-match=usb --subsystem-match=leds
+udevadm control --reload || [ ! -S /run/udev/control ]
+udevadm trigger --action=add --subsystem-match=usb --subsystem-match=leds || [ ! -S /run/udev/control ]
 udevadm settle || true
 
 echo "6/7  Services and laserctl"
@@ -106,7 +110,7 @@ if [ "$netsetup_unit_state" != masked ]; then
     install -m 0644 "$here/laser-netsetup.service" "$netsetup_unit"
 fi
 install -m 0755 "$here/laserctl" /usr/local/bin/laserctl
-systemctl daemon-reload
+systemctl daemon-reload || [ ! -d /run/systemd/system ]
 systemctl enable laser-station.service >/dev/null
 if [ "$web_unit_state" = new ]; then
     systemctl enable laser-web.service >/dev/null

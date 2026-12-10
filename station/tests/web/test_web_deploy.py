@@ -407,3 +407,23 @@ def test_install_imports_and_restarts_netsetup_when_enabled() -> None:
     )
     assert index_of(lines, "sleep 4") < report
     assert not any(line.startswith("exit") for line in lines[report : report + 6])
+
+
+def test_pi_image_builder_and_github_workflow_exist_with_lf_endings() -> None:
+    builder = DEPLOY / "build-image.sh"
+    workflow = ROOT / ".github" / "workflows" / "build-pi-image.yml"
+    assert builder.is_file()
+    assert workflow.is_file()
+    builder_bytes = builder.read_bytes()
+    workflow_bytes = workflow.read_bytes()
+    assert b"\r\n" not in builder_bytes
+    assert b"\r\n" not in workflow_bytes
+    builder_text = builder_bytes.decode("utf-8")
+    workflow_text = workflow_bytes.decode("utf-8")
+    assert "deploy/bootstrap.sh" in builder_text
+    assert "deploy/install.sh" in builder_text
+    assert "dtparam=spi=on" in builder_text
+    assert "B4-Laser-Setup" in builder_text
+    assert "ubuntu-24.04-arm" in workflow_text
+    assert "deploy/build-image.sh" in workflow_text
+    assert "action-gh-release" in workflow_text

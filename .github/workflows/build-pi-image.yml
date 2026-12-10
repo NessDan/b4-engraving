@@ -1,0 +1,71 @@
+name: Build Raspberry Pi OS Image
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-image:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install image build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            cloud-guest-utils curl e2fsprogs parted python3 xz-utils zerofree
+
+      - name: Determine release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="dev-${GITHUB_SHA:0:10}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build b4-engraving Raspberry Pi OS image
+        run: |
+          sudo VERSION="${{ steps.meta.outputs.version }}" \
+            OUT_DIR="${{ github.workspace }}/dist" \
+            REPO_URL="${{ github.server_url }}/${{ github.repository }}" \
+            bash deploy/build-image.sh
+
+      - name: Upload image build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: b4-engraving-os-${{ steps.meta.outputs.version }}-arm64
+          path: dist/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: B4 Engraving ${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          body: |
+            ### Flash & Boot on Raspberry Pi 4 (Zero SSH / Zero Wi-Fi Pre-Config)
+
+            1. Download **`b4-engraving-os-${{ steps.meta.outputs.version }}-arm64.img.xz`** below.
+            2. Open [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
+               - **Device:** `Raspberry Pi 4`
+               - **Operating System:** Scroll to the bottom → **Use custom** → pick the `.img.xz` file
+               - **Storage:** your microSD card
+               - Click **Next** and choose **No** on OS Customisation *(leave Wi-Fi and SSH blank!)*.
+            3. Insert the microSD card into the Pi and plug in power. Wait ~90 seconds for first-boot expansion and the **`B4-Laser-Setup`** Wi-Fi hotspot (if an Adafruit Mini PiTFT 1.14" is attached, it automatically shows a scannable Wi-Fi QR code).
+            4. Join **`B4-Laser-Setup`** on your phone, pick your home Wi-Fi and Studio Access (**No password** or **Password**), then open **`http://laser-pi.local`**.
+
+            > Every fresh image boots safely in **`simulated`** mode until you commission real hardware via `docs/commissioning.md`.
+          files: |
+            dist/b4-engraving-os-${{ steps.meta.outputs.version }}-arm64.img.xz
+            dist/b4-engraving-os-${{ steps.meta.outputs.version }}-arm64.img.xz.sha256
+            dist/b4-engraving-imager.json

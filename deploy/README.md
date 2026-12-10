@@ -2,7 +2,17 @@
 
 Everything in this folder targets a Raspberry Pi 4 running Raspberry Pi OS Lite (Debian 13). No secrets belong in this folder.
 
-## Fresh Raspberry Pi setup
+## Pre-built OS image (recommended)
+
+Tagged `v*` releases automatically run `.github/workflows/build-pi-image.yml` (`deploy/build-image.sh` on GitHub's native `ubuntu-24.04-arm` runner) to customize official Raspberry Pi OS Lite (64-bit, Debian 13 Trixie) with `bootstrap.sh`, `install.sh`, Mini PiTFT support (`st7789` + `two` buttons + `dtparam=spi=on`), hostname `laser-pi`, and the `B4-Laser-Setup` wireless onboarding hotspot, then publish `b4-engraving-os-<version>-arm64.img.xz` (+ `.sha256` + `b4-engraving-imager.json`) to GitHub Releases.
+
+To build an image locally on an ARM64 Linux host:
+
+```sh
+sudo VERSION=local OUT_DIR=dist bash deploy/build-image.sh
+```
+
+## Fresh Raspberry Pi setup (from source)
 
 1. **Flash and boot Raspberry Pi OS Lite** (64-bit) with SSH enabled and Wi-Fi configured.
 2. **Bootstrap and deploy from your PC:**
