@@ -75,7 +75,9 @@ Dial in new anodized colours, bare metals, or lenses in minutes without manually
 
 The optional **Adafruit Mini PiTFT 1.14"** (or headless PNG/status screen) gives high-contrast status readable through laser goggles at every phase of the foot-pedal interlock:
 
-![Four authentic Mini PiTFT states: Queued, Auto-Preview & Warm-Up, 2-Second Hold, and Firing](docs/images/pitft-states.png)
+<p align="center">
+  <img src="docs/images/pitft-interlock.gif" alt="Adafruit Mini PiTFT 1.14&quot; on a Raspberry Pi 4 showing the live two-stage foot-pedal interlock: HOLD countdown, LIFT TO ENGRAVE release prompt, and ENGRAVING progress bar" width="440" />
+</p>
 
 1. **Job Queued (`LOAD`):** Confirms the material and design name while the laser is idle.
 2. **Auto-Preview & Warm-Up:** Traces the red outline while counting down source warm-up (`warmup_s`); holding the pedal early cannot fire.
