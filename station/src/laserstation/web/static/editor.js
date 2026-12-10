@@ -545,6 +545,18 @@
     return next;
   }
 
+  /* Brings any objects outside the face's engrave window into view inside it (leaving objects
+     already inside untouched, even if moved objects end up overlapping another object). */
+  function fitObjectsToFace(list, face, fonts) {
+    let moved = 0;
+    const next = list.map((o) => {
+      if (!isOutside(o, face, fonts)) return o;
+      moved += 1;
+      return fitInsideFace(o, face, fonts);
+    });
+    return { objects: next, moved };
+  }
+
   /* The nearest snap, each way, of a box [x0, y0, x1, y1] within tolerance mm:
      {dx, dy, gx, gy}, where gx, gy are the guide lines to show (null when not snapped). */
   function snap(b, candidates, tolerance) {
@@ -2102,7 +2114,7 @@
        what happened. */
     function load(value) {
       const checked = validate(value, fonts);
-      objects = checked.objects;
+      objects = fitObjectsToFace(checked.objects, face, fonts).objects;
       selectedId = null;
       undoStack = [];
       redoStack = [];
@@ -2201,7 +2213,25 @@
     ready = true;
     const editor = {
       setFace(value) {
+        const prevKey = JSON.stringify(face);
         face = Object.assign({}, face, value);
+        if (JSON.stringify(face) !== prevKey) {
+          leavePreview();
+          const zoomed = view.z > 1;
+          view.z = 1;
+          const fitted = fitObjectsToFace(objects, face, fonts);
+          objects = fitted.objects;
+          if (fitted.moved > 0) {
+            undoStack = [];
+            redoStack = [];
+            save();
+          }
+          drawPart();
+          render();
+          notify();
+          if (zoomed) tellView();
+          return;
+        }
         drawPart();
         render();
         notify();
@@ -2343,6 +2373,7 @@
     roughSeconds,
     alignTo,
     fitInsideFace,
+    fitObjectsToFace,
     snapGrid,
     GRID_MM,
     ZOOM_MAX,

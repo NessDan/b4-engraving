@@ -1079,9 +1079,11 @@ def test_align_puts_edges_on_the_inset_window_and_centres_on_the_faces_lines(
 
 
 def test_fit_inside_face_recovers_off_canvas_and_oversized_objects(tmp_path: Path) -> None:
-    """Objects placed on a 200x200 mm lens (or larger than a 90x90 mm lens) move cleanly inside."""
+    """Objects placed on a 200x200 mm lens (or larger than a 90x90 mm lens) move cleanly inside,
+    while objects already inside stay untouched even if moved objects overlap them."""
     face = {"width_mm": 90, "height_mm": 90, "window_mm": [1, 1, 89, 89]}
     objects = [
+        {"id": "o0", "type": "stamp", "x": 45, "y": 45, "rot": 0, "stamp": "heart", "size": 12},
         {
             "id": "o1",
             "type": "text",
@@ -1120,14 +1122,23 @@ def test_fit_inside_face_recovers_off_canvas_and_oversized_objects(tmp_path: Pat
     ]
     source = tmp_path / "fit_inside.json"
     source.write_text(json.dumps({"face": face, "objects": objects}), encoding="utf-8")
-    results = json.loads(node("fit_inside.cjs", str(source)))
-    assert len(results) == len(objects)
-    for original, res in zip(objects, results, strict=True):
+    out = json.loads(node("fit_inside.cjs", str(source)))
+    items = out["items"]
+    assert len(items) == len(objects)
+    assert items[0]["before"] is False
+    for original, res in zip(objects[1:], items[1:], strict=True):
         assert res["before"] is True, original["id"]
         assert res["after"] is False, (original["id"], res["moved"])
         assert res["moved"]["id"] == original["id"]
     # Oversized 160x40 rotated rectangle was scaled down so its rotated box fits inside 88x88 mm.
-    assert results[2]["moved"]["w"] < 160
+    assert items[3]["moved"]["w"] < 160
+
+    fitted = out["fitted"]
+    assert fitted["moved"] == 4
+    assert fitted["outside"] == [False] * len(objects)
+    assert [o["id"] for o in fitted["objects"]] == [o["id"] for o in objects]
+    # Object already inside [1, 1, 89, 89] keeps its exact coordinates untouched.
+    assert (fitted["objects"][0]["x"], fitted["objects"][0]["y"]) == (45, 45)
 
 
 # --------------------------------------------------------------------------------------- grid

@@ -1029,17 +1029,22 @@ function preloadDraftFonts(key) {
   return Promise.resolve();
 }
 
-function syncDraftStorage() {
+async function syncDraftStorage() {
   if (!design.editor || !state.storeId) return;
   const key = draftStorageKey(state.storeId);
   if (!key || key === design.storageKey) return;
   design.storageKey = key;
   pruneDraftStorage(key);
   if (design.editor.state().empty) {
-    preloadDraftFonts(key);
-    design.editor.openStorage(key);
-    onDesignChange(design.editor.state());
-    dropLostImports();
+    await preloadDraftFonts(key);
+    if (design.storageKey !== key || !design.editor) return;
+    if (design.editor.state().empty) {
+      design.editor.openStorage(key);
+      onDesignChange(design.editor.state());
+      dropLostImports();
+    } else {
+      design.editor.setStorageKey(key);
+    }
   } else {
     design.editor.setStorageKey(key);
   }
