@@ -228,6 +228,19 @@ autoconnect-retries-default=0
 wifi.powersave=2
 EOF
 
+# Pre-configure default Wi-Fi regulatory domain (US) and clear any persisted rfkill state so
+# wlan0 never boots soft-blocked on headless Raspberry Pi OS Trixie images.
+if [ -f "$MNT/boot/firmware/cmdline.txt" ]; then
+    if ! grep -q 'cfg80211\.ieee80211_regdom=' "$MNT/boot/firmware/cmdline.txt"; then
+        sed -i '1 s/[[:space:]]*$//; 1 s/$/ cfg80211.ieee80211_regdom=US/' "$MNT/boot/firmware/cmdline.txt"
+    fi
+fi
+mkdir -p "$MNT/etc/modprobe.d"
+cat > "$MNT/etc/modprobe.d/cfg80211.conf" <<'EOF'
+options cfg80211 ieee80211_regdom=US
+EOF
+rm -f "$MNT/var/lib/systemd/rfkill/"*
+
 # Journald cap.
 mkdir -p "$MNT/etc/systemd/journald.conf.d"
 cat > "$MNT/etc/systemd/journald.conf.d/90-laser-station.conf" <<'EOF'
@@ -273,6 +286,11 @@ assert net_cfg.hotspot_ssid == "B4-Laser-Setup"
 assert Path("/etc/hostname").read_text(encoding="utf-8").strip() == "laser-pi"
 config_txt = Path("/boot/firmware/config.txt").read_text(encoding="utf-8").splitlines()
 assert "dtparam=spi=on" in config_txt, "dtparam=spi=on missing from config.txt"
+assert "ieee80211_regdom=US" in Path("/etc/modprobe.d/cfg80211.conf").read_text(encoding="utf-8")
+if Path("/boot/firmware/cmdline.txt").is_file():
+    assert "cfg80211.ieee80211_regdom=" in Path("/boot/firmware/cmdline.txt").read_text(
+        encoding="utf-8"
+    )
 print("All Python & config verifications passed.")
 PY
 

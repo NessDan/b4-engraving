@@ -191,6 +191,8 @@
       }
       if (data.connecting && data.connecting_ssid) {
         showConnecting(data.connecting_ssid, state.lanUrl);
+      } else if (state.networks.length === 0) {
+        rescan({ preserveError: true });
       }
     } catch (err) {
       showError(err instanceof Error ? err.message : "Could not load setup status.");
@@ -198,13 +200,16 @@
     }
   }
 
-  async function rescan() {
+  async function rescan(opts) {
     if (state.busy) return;
+    const preserveError = Boolean(opts && opts.preserveError);
     state.busy = true;
     els.rescanBtn.disabled = true;
     els.rescanBtn.textContent = "Scanning…";
     els.scanStatus.textContent = "Scanning for Wi-Fi networks…";
-    showError("");
+    if (!preserveError) {
+      showError("");
+    }
     try {
       const data = await apiJson("/api/rescan", {
         method: "POST",
@@ -279,7 +284,9 @@
     }
   }
 
-  els.rescanBtn.addEventListener("click", rescan);
+  els.rescanBtn.addEventListener("click", function () {
+    rescan();
+  });
   els.setupForm.addEventListener("submit", handleSubmit);
   els.ssidInput.addEventListener("input", function () {
     const typed = els.ssidInput.value.trim();

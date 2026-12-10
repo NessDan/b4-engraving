@@ -423,6 +423,8 @@ def test_pi_image_builder_and_github_workflow_exist_with_lf_endings() -> None:
     assert "deploy/bootstrap.sh" in builder_text
     assert "deploy/install.sh" in builder_text
     assert "dtparam=spi=on" in builder_text
+    assert "cfg80211.ieee80211_regdom=US" in builder_text
+    assert "etc/modprobe.d/cfg80211.conf" in builder_text
     assert "B4-Laser-Setup" in builder_text
     assert "ubuntu-24.04-arm" in workflow_text
     assert "deploy/build-image.sh" in workflow_text

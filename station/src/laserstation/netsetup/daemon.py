@@ -277,6 +277,12 @@ class NetsetupDaemon:
             self._config.wifi_interface,
             self._config.poll_s,
         )
+        prepare_radio = getattr(self._network, "prepare_radio", None)
+        if callable(prepare_radio):
+            try:
+                prepare_radio()
+            except Exception:
+                _LOG.exception("Initial Wi-Fi radio preparation failed; continuing.")
         try:
             while not self._stop.is_set():
                 try:
@@ -374,6 +380,15 @@ class NetsetupDaemon:
 
         self._stop_portal()
 
+        _LOG.info("Connecting %s to Wi-Fi network %s.", self._config.wifi_interface, req.ssid)
+        self._hotspot_active = False
+        ok_wifi, err_wifi = self._network.connect_wifi(req.ssid, req.wifi_password)
+        if not ok_wifi:
+            _LOG.warning("Wi-Fi connection to %s failed: %s", req.ssid, err_wifi)
+            self._clear_connecting(last_error=err_wifi or f"Could not connect to {req.ssid}.")
+            self._enter_hotspot()
+            return
+
         if req.auth_mode in ("none", "password"):
             if self._auth.is_configured():
                 _LOG.warning(
@@ -383,31 +398,26 @@ class NetsetupDaemon:
                 ok_auth, err_auth = self._auth.configure(req.auth_mode, req.studio_password)
                 if not ok_auth:
                     _LOG.warning("Studio Access setup failed: %s", err_auth)
+                    forget = getattr(self._network, "forget_wifi_ssid", None)
+                    if callable(forget):
+                        with contextlib.suppress(Exception):
+                            forget(req.ssid)
                     self._clear_connecting(
                         last_error=err_auth or "Could not save studio access settings."
                     )
                     self._enter_hotspot()
                     return
 
-        _LOG.info("Connecting %s to Wi-Fi network %s.", self._config.wifi_interface, req.ssid)
-        self._hotspot_active = False
-        ok_wifi, err_wifi = self._network.connect_wifi(req.ssid, req.wifi_password)
-        if ok_wifi:
-            conn = self._network.check_connection()
-            if conn is None:
-                conn = ActiveConnection(
-                    connection="wifi",
-                    interface=self._config.wifi_interface,
-                    ip4="",
-                    ssid=req.ssid,
-                )
-            self._clear_connecting(last_error="")
-            self._enter_connected(conn)
-            return
-
-        _LOG.warning("Wi-Fi connection to %s failed: %s", req.ssid, err_wifi)
-        self._clear_connecting(last_error=err_wifi or f"Could not connect to {req.ssid}.")
-        self._enter_hotspot()
+        conn = self._network.check_connection()
+        if conn is None:
+            conn = ActiveConnection(
+                connection="wifi",
+                interface=self._config.wifi_interface,
+                ip4="",
+                ssid=req.ssid,
+            )
+        self._clear_connecting(last_error="")
+        self._enter_connected(conn)
 
     # ------------------------------------------------------------------ helpers
 

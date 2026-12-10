@@ -24,6 +24,8 @@ from laserstation.netsetup.nm import (
     NmcliBackend,
     ScannedNetwork,
     WebdAuthBackend,
+    _choose_key_mgmt,
+    _humanize_nmcli_error,
     split_nmcli_terse,
 )
 from laserstation.netsetup.portal import ConnectRequest, PortalApp, PortalServerHandle
@@ -44,15 +46,24 @@ class FakeNetwork:
     def check_connection(self) -> ActiveConnection | None:
         return self.connection
 
+    def prepare_radio(self) -> None:
+        self.calls.append(("prepare_radio",))
+
     def scan_wifi(self) -> list[ScannedNetwork]:
         self.calls.append(("scan_wifi",))
         return list(self.scan_results)
 
     def start_hotspot(self, ssid: str, password: str, portal_ip: str) -> None:
         self.calls.append(("start_hotspot", ssid, password, portal_ip))
+        self.connection = None
 
     def stop_hotspot(self) -> None:
         self.calls.append(("stop_hotspot",))
+
+    def forget_wifi_ssid(self, ssid: str) -> None:
+        self.calls.append(("forget_wifi_ssid", ssid))
+        if self.connection is not None and self.connection.ssid == ssid:
+            self.connection = None
 
     def connect_wifi(self, ssid: str, password: str) -> tuple[bool, str]:
         self.calls.append(("connect_wifi", ssid, password))
@@ -235,12 +246,22 @@ def test_nmcli_start_stop_hotspot_and_connect_wifi(tmp_path: Path) -> None:
     def runner(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
         seen_cmds.append(list(cmd))
         if cmd[:2] == ["nmcli", "-t"] and cmd[-2:] == ["device", "status"]:
-            return CommandResult(0, "wlan0:connected:HomeNet\n", "")
+            return CommandResult(0, "wlan0:disconnected\n", "")
+        if "wifi" in cmd and "list" in cmd:
+            return CommandResult(0, "HomeNet:80:WPA2\n", "")
         if cmd[:2] == ["nmcli", "-t"] and cmd[-3:] == ["device", "show", "wlan0"]:
             return CommandResult(0, "IP4.ADDRESS[1]:192.168.1.99/24\n", "")
         return CommandResult(0, "", "")
 
-    backend = NmcliBackend(cfg, runner=runner, sleep=lambda _s: None, dhcp_wait_attempts=1)
+    backend = NmcliBackend(
+        cfg,
+        runner=runner,
+        sleep=lambda _s: None,
+        dhcp_wait_attempts=1,
+        dhcp_wait_s=0.0,
+        ready_wait_s=0.0,
+        scan_retry_s=0.0,
+    )
     backend.start_hotspot("B4-Laser-Setup", "hotspotpw", "10.42.0.1")
 
     assert cfg.dnsmasq_conf_path.read_text(encoding="utf-8") == (
@@ -261,14 +282,35 @@ def test_nmcli_start_stop_hotspot_and_connect_wifi(tmp_path: Path) -> None:
     assert not cfg.dnsmasq_conf_path.exists()
     assert [
         "nmcli",
+        "connection",
+        "add",
+        "type",
+        "wifi",
+        "ifname",
+        "wlan0",
+        "con-name",
+        "HomeNet",
+        "autoconnect",
+        "no",
+        "ssid",
+        "HomeNet",
+        "ipv4.method",
+        "auto",
+        "ipv6.method",
+        "auto",
+        "wifi-sec.key-mgmt",
+        "wpa-psk",
+        "wifi-sec.psk",
+        "mywifipw",
+    ] in seen_cmds
+    assert [
+        "nmcli",
         "--wait",
         "25",
-        "device",
-        "wifi",
-        "connect",
+        "connection",
+        "up",
+        "id",
         "HomeNet",
-        "password",
-        "mywifipw",
         "ifname",
         "wlan0",
     ] in seen_cmds
@@ -276,6 +318,7 @@ def test_nmcli_start_stop_hotspot_and_connect_wifi(tmp_path: Path) -> None:
         "nmcli",
         "connection",
         "modify",
+        "id",
         "HomeNet",
         "connection.autoconnect",
         "yes",
@@ -286,17 +329,333 @@ def test_nmcli_start_stop_hotspot_and_connect_wifi(tmp_path: Path) -> None:
 
 def test_nmcli_connect_wifi_returns_human_error_without_leaking_password(tmp_path: Path) -> None:
     cfg = _make_config(tmp_path)
+    seen_cmds: list[list[str]] = []
 
     def runner(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
-        if "connect" in cmd:
+        seen_cmds.append(list(cmd))
+        if "wifi" in cmd and "list" in cmd:
+            return CommandResult(0, "HomeNet:75:WPA2\n", "")
+        if cmd[:5] == ["nmcli", "--wait", "25", "connection", "up"]:
             return CommandResult(4, "", "Error: Secrets were required, but not provided.")
         return CommandResult(0, "", "")
 
-    backend = NmcliBackend(cfg, runner=runner, sleep=lambda _s: None, dhcp_wait_attempts=1)
+    backend = NmcliBackend(
+        cfg,
+        runner=runner,
+        sleep=lambda _s: None,
+        dhcp_wait_attempts=1,
+        dhcp_wait_s=0.0,
+        ready_wait_s=0.0,
+        scan_retry_s=0.0,
+    )
     ok, err = backend.connect_wifi("HomeNet", "top-secret-pw")
     assert ok is False
     assert "rejected" in err.lower()
     assert "top-secret-pw" not in err
+    assert ["nmcli", "connection", "delete", "id", "HomeNet"] in seen_cmds
+
+
+def test_nmcli_scan_wifi_waits_for_radio_ready_and_retries_empty_initial_scan(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    seen_cmds: list[list[str]] = []
+    sleeps: list[float] = []
+    status_calls = 0
+    list_calls = 0
+
+    def runner(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
+        nonlocal status_calls, list_calls
+        seen_cmds.append(list(cmd))
+        if cmd[-2:] == ["device", "status"]:
+            status_calls += 1
+            state = "unavailable" if status_calls < 3 else "disconnected"
+            return CommandResult(0, f"wlan0:{state}\n", "")
+        if "wifi" in cmd and "list" in cmd:
+            list_calls += 1
+            if list_calls < 3:
+                # Exit 0 with empty stdout while wpa_supplicant is still sweeping channels.
+                return CommandResult(0, "", "")
+            return CommandResult(0, "ShopWiFi:84:WPA2\nGuest:55:--\n", "")
+        return CommandResult(0, "", "")
+
+    backend = NmcliBackend(
+        cfg,
+        runner=runner,
+        sleep=sleeps.append,
+        ready_wait_attempts=5,
+        ready_wait_s=0.25,
+        scan_retry_attempts=4,
+        scan_retry_s=0.5,
+    )
+    networks = backend.scan_wifi()
+    assert networks == [
+        ScannedNetwork(ssid="ShopWiFi", signal=84, security="WPA2"),
+        ScannedNetwork(ssid="Guest", signal=55, security=""),
+    ]
+    assert ["rfkill", "unblock", "wifi"] in seen_cmds
+    assert ["nmcli", "radio", "wifi", "on"] in seen_cmds
+    assert ["nmcli", "device", "wifi", "rescan", "ifname", "wlan0"] in seen_cmds
+    assert sleeps == [0.25, 0.25, 0.5, 0.5]
+
+
+def test_nmcli_wrong_password_cleans_profile_so_right_password_succeeds(tmp_path: Path) -> None:
+    """Reproduces entering a wrong Wi-Fi password first and then retrying with the right one."""
+    cfg = _make_config(tmp_path)
+    # Seed a stale pre-existing profile for the same SSID under a different connection name.
+    profiles: dict[str, dict[str, str]] = {
+        "uuid-stale": {
+            "type": "802-11-wireless",
+            "name": "netplan-wlan0-HomeNet",
+            "ssid": "HomeNet",
+            "mode": "infrastructure",
+            "key_mgmt": "wpa-psk",
+            "psk": "old-bad-pw",
+            "autoconnect": "yes",
+        },
+        "uuid-eth": {
+            "type": "802-3-ethernet",
+            "name": "Wired connection 1",
+            "ssid": "",
+            "mode": "",
+            "key_mgmt": "",
+            "psk": "",
+            "autoconnect": "yes",
+        },
+    }
+    next_uuid = 1
+    connected_ip = ""
+
+    def runner(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
+        nonlocal next_uuid, connected_ip
+        if cmd[:2] == ["nmcli", "-t"] and cmd[-2:] == ["device", "status"]:
+            return CommandResult(0, "wlan0:disconnected\n", "")
+        if "wifi" in cmd and "list" in cmd:
+            return CommandResult(0, "HomeNet:88:WPA2 WPA3\n", "")
+        if cmd[:6] == ["nmcli", "-t", "-e", "yes", "-f", "UUID,TYPE,NAME"]:
+            lines = [f"{u}:{p['type']}:{p['name']}" for u, p in profiles.items()]
+            return CommandResult(0, "\n".join(lines) + ("\n" if lines else ""), "")
+        if cmd[:6] == [
+            "nmcli",
+            "-t",
+            "-e",
+            "yes",
+            "-f",
+            "802-11-wireless.mode,802-11-wireless.ssid",
+        ] and cmd[6:8] == ["connection", "show"]:
+            ref = cmd[8]
+            prof = profiles.get(ref) or next(
+                (p for p in profiles.values() if p["name"] == ref), None
+            )
+            if prof is None:
+                return CommandResult(10, "", "Error: unknown connection")
+            return CommandResult(
+                0,
+                f"802-11-wireless.mode:{prof['mode']}\n802-11-wireless.ssid:{prof['ssid']}\n",
+                "",
+            )
+        if cmd[:4] == ["nmcli", "connection", "delete", "uuid"]:
+            profiles.pop(cmd[4], None)
+            return CommandResult(0, "", "")
+        if cmd[:4] == ["nmcli", "connection", "delete", "id"]:
+            for u, p in list(profiles.items()):
+                if p["name"] == cmd[4]:
+                    profiles.pop(u, None)
+            return CommandResult(0, "", "")
+        if cmd[:3] == ["nmcli", "connection", "add"]:
+            args = dict(zip(cmd[3::2], cmd[4::2], strict=False))
+            uuid = f"uuid-{next_uuid}"
+            next_uuid += 1
+            profiles[uuid] = {
+                "type": "802-11-wireless",
+                "name": args["con-name"],
+                "ssid": args["ssid"],
+                "mode": args.get("802-11-wireless.mode", "infrastructure"),
+                "key_mgmt": args.get("wifi-sec.key-mgmt", ""),
+                "psk": args.get("wifi-sec.psk", ""),
+                "autoconnect": args.get("autoconnect", "yes"),
+            }
+            return CommandResult(0, "", "")
+        if cmd[:5] == ["nmcli", "--wait", "25", "connection", "up"]:
+            name = cmd[6]
+            matching = [p for p in profiles.values() if p["name"] == name]
+            # Fail like real NM if duplicate profiles exist or key-mgmt missing.
+            if len(matching) != 1 or matching[0]["key_mgmt"] != "wpa-psk":
+                return CommandResult(
+                    4, "", "Error: 802-11-wireless-security.key-mgmt: property is missing."
+                )
+            if matching[0]["psk"] != "right-pass":
+                return CommandResult(
+                    4,
+                    "",
+                    "Error: Connection activation failed: Secrets were required, but not provided.",
+                )
+            connected_ip = "192.168.1.55"
+            return CommandResult(0, "Connection successfully activated\n", "")
+        if cmd[:4] == ["nmcli", "connection", "modify", "id"]:
+            name, key, val = cmd[4], cmd[5], cmd[6]
+            for p in profiles.values():
+                if p["name"] == name and key == "connection.autoconnect":
+                    p["autoconnect"] = val
+            return CommandResult(0, "", "")
+        if cmd[:2] == ["nmcli", "-t"] and cmd[-3:] == ["device", "show", "wlan0"]:
+            return CommandResult(
+                0, f"IP4.ADDRESS[1]:{connected_ip}/24\n" if connected_ip else "", ""
+            )
+        return CommandResult(0, "", "")
+
+    backend = NmcliBackend(
+        cfg,
+        runner=runner,
+        sleep=lambda _s: None,
+        dhcp_wait_attempts=2,
+        dhcp_wait_s=0.0,
+        ready_wait_s=0.0,
+        scan_retry_s=0.0,
+    )
+
+    # Attempt 1: wrong password fails cleanly and deletes both the stale and failed profiles.
+    ok1, err1 = backend.connect_wifi("HomeNet", "wrong-pass")
+    assert ok1 is False
+    assert "password was rejected" in err1.lower()
+    assert [p["name"] for p in profiles.values()] == ["Wired connection 1"]
+
+    # Attempt 2: right password creates one clean profile, connects, and enables autoconnect.
+    ok2, err2 = backend.connect_wifi("HomeNet", "right-pass")
+    assert (ok2, err2) == (True, "")
+    wifi_profiles = [p for p in profiles.values() if p["type"] == "802-11-wireless"]
+    assert len(wifi_profiles) == 1
+    assert wifi_profiles[0]["ssid"] == "HomeNet"
+    assert wifi_profiles[0]["key_mgmt"] == "wpa-psk"
+    assert wifi_profiles[0]["psk"] == "right-pass"
+    assert wifi_profiles[0]["autoconnect"] == "yes"
+
+
+def test_nmcli_connect_wifi_key_mgmt_modes_dhcp_cleanup_and_error_messages(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+
+    # Key-mgmt selection helper.
+    assert _choose_key_mgmt("WPA3") == "sae"
+    assert _choose_key_mgmt("SAE") == "sae"
+    assert _choose_key_mgmt("WPA2 WPA3") == "wpa-psk"
+    assert _choose_key_mgmt("WPA2") == "wpa-psk"
+    assert _choose_key_mgmt("") == "wpa-psk"
+
+    # Property-missing error must NOT be misreported as a wrong Wi-Fi password.
+    missing_msg = _humanize_nmcli_error(
+        "Error: 802-11-wireless-security.key-mgmt: property is missing.", "HomeNet"
+    )
+    assert "password was rejected" not in missing_msg.lower()
+    assert "property is missing" in missing_msg.lower()
+
+    # Case A: WPA3-only AP uses wifi-sec.key-mgmt sae.
+    cmds_wpa3: list[list[str]] = []
+
+    def runner_wpa3(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
+        cmds_wpa3.append(list(cmd))
+        if "wifi" in cmd and "list" in cmd:
+            return CommandResult(0, "OnlyWPA3:77:WPA3\n", "")
+        if cmd[:2] == ["nmcli", "-t"] and cmd[-3:] == ["device", "show", "wlan0"]:
+            return CommandResult(0, "IP4.ADDRESS[1]:192.168.1.77/24\n", "")
+        return CommandResult(0, "", "")
+
+    ok, err = NmcliBackend(
+        cfg,
+        runner=runner_wpa3,
+        sleep=lambda _s: None,
+        dhcp_wait_attempts=1,
+        dhcp_wait_s=0.0,
+        ready_wait_s=0.0,
+        scan_retry_s=0.0,
+    ).connect_wifi("OnlyWPA3", "wpa3-pass")
+    assert (ok, err) == (True, "")
+    add_wpa3 = next(c for c in cmds_wpa3 if c[:3] == ["nmcli", "connection", "add"])
+    assert "sae" in add_wpa3
+    assert "wpa-psk" not in add_wpa3
+
+    # Case B: Open network omits wifi-sec.* completely.
+    cmds_open: list[list[str]] = []
+
+    def runner_open(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
+        cmds_open.append(list(cmd))
+        if "wifi" in cmd and "list" in cmd:
+            return CommandResult(0, "CafeOpen:70:--\n", "")
+        if cmd[:2] == ["nmcli", "-t"] and cmd[-3:] == ["device", "show", "wlan0"]:
+            return CommandResult(0, "IP4.ADDRESS[1]:10.0.0.15/24\n", "")
+        return CommandResult(0, "", "")
+
+    ok, err = NmcliBackend(
+        cfg,
+        runner=runner_open,
+        sleep=lambda _s: None,
+        dhcp_wait_attempts=1,
+        dhcp_wait_s=0.0,
+        ready_wait_s=0.0,
+        scan_retry_s=0.0,
+    ).connect_wifi("CafeOpen", "")
+    assert (ok, err) == (True, "")
+    add_open = next(c for c in cmds_open if c[:3] == ["nmcli", "connection", "add"])
+    assert "wifi-sec.key-mgmt" not in add_open
+    assert "wifi-sec.psk" not in add_open
+
+    # Case C: Hidden WPA3-only network (not in scan) retries once with sae after wpa-psk fails.
+    cmds_hidden: list[list[str]] = []
+    up_calls = 0
+
+    def runner_hidden(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
+        nonlocal up_calls
+        cmds_hidden.append(list(cmd))
+        if cmd[:5] == ["nmcli", "--wait", "25", "connection", "up"]:
+            up_calls += 1
+            if up_calls == 1:
+                return CommandResult(4, "", "Error: Connection activation failed.")
+            return CommandResult(0, "", "")
+        if cmd[:2] == ["nmcli", "-t"] and cmd[-3:] == ["device", "show", "wlan0"]:
+            return CommandResult(0, "IP4.ADDRESS[1]:192.168.1.88/24\n", "")
+        return CommandResult(0, "", "")
+
+    ok, err = NmcliBackend(
+        cfg,
+        runner=runner_hidden,
+        sleep=lambda _s: None,
+        dhcp_wait_attempts=1,
+        dhcp_wait_s=0.0,
+        ready_wait_s=0.0,
+        scan_retry_attempts=0,
+        scan_retry_s=0.0,
+    ).connect_wifi("HiddenWPA3", "hidden-secret")
+    assert (ok, err) == (True, "")
+    assert [
+        "nmcli",
+        "connection",
+        "modify",
+        "id",
+        "HiddenWPA3",
+        "wifi-sec.key-mgmt",
+        "sae",
+    ] in cmds_hidden
+
+    # Case D: DHCP timeout cleans up the profile and returns a clear IPv4 error.
+    cmds_dhcp: list[list[str]] = []
+
+    def runner_dhcp(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
+        cmds_dhcp.append(list(cmd))
+        if "wifi" in cmd and "list" in cmd:
+            return CommandResult(0, "SlowDHCP:80:WPA2\n", "")
+        return CommandResult(0, "", "")
+
+    ok, err = NmcliBackend(
+        cfg,
+        runner=runner_dhcp,
+        sleep=lambda _s: None,
+        dhcp_wait_attempts=2,
+        dhcp_wait_s=0.0,
+        ready_wait_s=0.0,
+        scan_retry_s=0.0,
+    ).connect_wifi("SlowDHCP", "some-password")
+    assert ok is False
+    assert "ipv4" in err.lower()
+    assert ["nmcli", "connection", "delete", "id", "SlowDHCP"] in cmds_dhcp
 
 
 def test_nmcli_ensure_web_started_respects_enabled_and_active_state(tmp_path: Path) -> None:
@@ -575,8 +934,7 @@ def test_daemon_connect_applies_auth_when_unconfigured_and_recovers_on_failure(
     daemon.step()
     assert daemon.state == "hotspot"
 
-    # First attempt fails Wi-Fi (wrong password): auth succeeded, Wi-Fi failed -> restarts hotspot
-    # and records last_error.
+    # First attempt fails Wi-Fi (wrong password): Studio Access MUST NOT be locked yet!
     net.connect_result = (False, "Wi-Fi password was rejected for ShopWiFi.")
     assert daemon.queue_connect(
         ConnectRequest(
@@ -587,24 +945,25 @@ def test_daemon_connect_applies_auth_when_unconfigured_and_recovers_on_failure(
         )
     )
     daemon.step()
-    assert auth.calls == [("password", "studio-pass-1")]
-    assert auth.configured is True
+    assert auth.calls == []
+    assert auth.configured is False
     assert daemon.state == "hotspot"
     assert daemon.last_error == "Wi-Fi password was rejected for ShopWiFi."
     assert events == ["portal_start", "portal_stop", "portal_start"]
 
-    # Second attempt succeeds Wi-Fi; since auth is now configured, auth.configure is NOT called.
+    # Second attempt succeeds Wi-Fi: now Studio Access is applied and locked.
     net.connect_result = (True, "")
     assert daemon.queue_connect(
         ConnectRequest(
             ssid="ShopWiFi",
             wifi_password="right-password",
-            auth_mode="none",  # Even if passed directly, daemon refuses because already configured!
-            studio_password="",
+            auth_mode="password",
+            studio_password="studio-pass-1",
         )
     )
     daemon.step()
     assert auth.calls == [("password", "studio-pass-1")]
+    assert auth.configured is True
     assert daemon.state == "connected"
     assert daemon.last_error == ""
     assert ("ensure_web_started",) in net.calls
@@ -612,6 +971,19 @@ def test_daemon_connect_applies_auth_when_unconfigured_and_recovers_on_failure(
     assert doc["mode"] == "connected"
     assert doc["ssid"] == "ShopWiFi"
     assert doc["ip4"] == "192.168.1.42"
+
+    # Once configured, a subsequent connect request cannot overwrite Studio Access.
+    assert daemon.queue_connect(
+        ConnectRequest(
+            ssid="OtherWiFi",
+            wifi_password="other-password",
+            auth_mode="none",
+            studio_password="",
+        )
+    )
+    daemon.step()
+    assert auth.calls == [("password", "studio-pass-1")]
+    assert daemon.state == "connected"
 
 
 def test_daemon_shutdown_cleans_up_hotspot_and_portal(tmp_path: Path) -> None:
@@ -691,6 +1063,7 @@ def test_end_to_end_http_portal_connect_wakes_daemon_and_transitions_to_connecte
             assert time.monotonic() < deadline
             time.sleep(0.02)
 
+        assert ("prepare_radio",) in net.calls
         assert auth.calls == [("none", "")]
         assert ("connect_wifi", "HomeWiFi", "secret") in net.calls
         doc = json.loads(cfg.status_path.read_text(encoding="utf-8"))
@@ -726,7 +1099,7 @@ def test_nmcli_scan_wifi_falls_back_to_cached_list_when_rescan_fails(tmp_path: P
     assert networks == [ScannedNetwork(ssid="CachedNet", signal=64, security="WPA2")]
 
 
-def test_daemon_auth_failure_does_not_connect_wifi_and_restarts_hotspot(tmp_path: Path) -> None:
+def test_daemon_auth_failure_forgets_wifi_and_restarts_hotspot(tmp_path: Path) -> None:
     cfg = _make_config(tmp_path, boot_grace_s=0.0)
     net = FakeNetwork()
     auth = FakeAuth(configured=False)
@@ -755,7 +1128,8 @@ def test_daemon_auth_failure_does_not_connect_wifi_and_restarts_hotspot(tmp_path
     daemon.step()
     assert daemon.state == "hotspot"
     assert daemon.last_error == "Could not write web.db."
-    assert not any(c[0] == "connect_wifi" for c in net.calls)
+    assert ("connect_wifi", "ShopWiFi", "pw") in net.calls
+    assert ("forget_wifi_ssid", "ShopWiFi") in net.calls
     assert events == ["portal_start", "portal_stop", "portal_start"]
 
 
