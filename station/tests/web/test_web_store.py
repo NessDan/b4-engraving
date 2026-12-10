@@ -458,3 +458,19 @@ def test_the_job_list_stays_quick_with_many_large_designs(store: WebStore) -> No
     assert all(job.has_design for job in listed)
     assert all("design" not in job.placement for job in listed)
     assert elapsed < 1.0, f"The job list took {elapsed:.2f} s."
+
+
+def test_reset_auth_returns_password_and_passwordless_back_to_unconfigured(
+    store: WebStore,
+) -> None:
+    store.set_password_hash("scrypt$16384$8$1$aa$bb")
+    assert store.auth_mode() == "password"
+    store.reset_auth()
+    assert store.auth_mode() == "unconfigured"
+    assert store.password_hash() is None
+
+    store.set_passwordless()
+    assert store.auth_mode() == "none"
+    store.reset_auth()
+    assert store.auth_mode() == "unconfigured"
+    assert store.password_hash() is None

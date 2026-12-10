@@ -373,6 +373,56 @@ class NmcliBackend:
                     started.stderr.strip(),
                 )
 
+    def forget_all_wifi(
+        self,
+        *,
+        cloud_dir: Path = Path("/etc/cloud"),
+        netplan_file: Path = Path("/etc/netplan/50-cloud-init.yaml"),
+    ) -> list[str]:
+        """Delete all saved Wi-Fi profiles (leaving Ethernet untouched) and disable
+        cloud-init/netplan Wi-Fi regeneration so the next boot starts the setup hotspot."""
+        removed: list[str] = []
+        listed = self._run(
+            ["nmcli", "-t", "-e", "yes", "-f", "UUID,TYPE,NAME", "connection", "show"], None, 10.0
+        )
+        if listed.returncode == 0:
+            for raw in listed.stdout.splitlines():
+                parts = split_nmcli_terse(raw)
+                if len(parts) < 3:
+                    continue
+                uuid, conn_type, name = parts[0].strip(), parts[1].strip().lower(), parts[2].strip()
+                if conn_type not in ("802-11-wireless", "wifi") or not uuid:
+                    continue
+                deleted = self._run(["nmcli", "connection", "delete", "uuid", uuid], None, 10.0)
+                if deleted.returncode == 0:
+                    removed.append(name or uuid)
+                else:
+                    _LOG.warning(
+                        "Could not delete Wi-Fi connection %s (%s): %s",
+                        name or uuid,
+                        uuid,
+                        deleted.stderr.strip(),
+                    )
+
+        with contextlib.suppress(FileNotFoundError, OSError):
+            self._config.dnsmasq_conf_path.unlink()
+
+        if cloud_dir.is_dir():
+            with contextlib.suppress(OSError):
+                (cloud_dir / "cloud-init.disabled").write_text("", encoding="utf-8")
+
+        if netplan_file.is_file():
+            try:
+                content = netplan_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                content = ""
+            if "wifis:" in content:
+                clean = "network:\n  version: 2\n  renderer: NetworkManager\n"
+                write_atomic(netplan_file, clean.encode("utf-8"), mode=0o600)
+                self._run(["netplan", "generate"], None, 10.0)
+
+        return removed
+
     # ------------------------------------------------------------------ helpers
 
     def _prepare_wifi_radio(self) -> None:
@@ -580,10 +630,18 @@ class WebdAuthBackend:
                 f"{MAX_STUDIO_PASSWORD_CHARS} single-line characters.",
             )
 
+        subcommand = "clear-password" if mode == "none" else "set-password"
+        stdin_text = f"{password}\n" if mode == "password" else None
+        return self._run_webd(subcommand, stdin_text=stdin_text)
+
+    def reset_access(self) -> tuple[bool, str]:
+        """Reset Studio Access in ``web.db`` back to first-boot onboarding (local CLI only)."""
+        return self._run_webd("reset-auth")
+
+    def _run_webd(self, subcommand: str, *, stdin_text: str | None = None) -> tuple[bool, str]:
         if self._is_root():
             self._ensure_state_dir_owned()
 
-        subcommand = "clear-password" if mode == "none" else "set-password"
         cmd = [
             self._python,
             "-m",
@@ -596,7 +654,6 @@ class WebdAuthBackend:
             src_root = os.environ.get("PYTHONPATH") or str(Path(__file__).resolve().parents[2])
             cmd = ["runuser", "-u", self._web_user, "--", "env", f"PYTHONPATH={src_root}", *cmd]
 
-        stdin_text = f"{password}\n" if mode == "password" else None
         result = self._run(cmd, stdin_text, 20.0)
         if result.returncode != 0:
             detail = " ".join((result.stderr or result.stdout).split())

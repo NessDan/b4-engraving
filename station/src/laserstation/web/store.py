@@ -296,6 +296,18 @@ class WebStore:
                 raise
             self._db.execute("COMMIT")
 
+    def reset_auth(self) -> None:
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute(
+                    "DELETE FROM meta WHERE key IN ('password_hash', 'password', 'auth_mode')"
+                )
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
+
     def password_hash(self) -> str | None:
         with self._lock:
             row = self._db.execute("SELECT value FROM meta WHERE key = 'password_hash'").fetchone()

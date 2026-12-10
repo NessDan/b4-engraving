@@ -56,6 +56,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help=f"path to netsetup.toml (default: {DEFAULT_NETSETUP_CONFIG} if present)",
     )
+    parser.add_argument(
+        "command",
+        nargs="?",
+        default="serve",
+        choices=("serve", "forget-wifi"),
+        help="run the auto-hotspot daemon (default) or forget saved Wi-Fi profiles",
+    )
+    parser.add_argument(
+        "--reset-studio-access",
+        action="store_true",
+        help="with forget-wifi, also reset Studio Access back to first-boot onboarding",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -72,6 +84,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     _configure_logging()
     network = NmcliBackend(config)
     auth = WebdAuthBackend(config.web_config, config.web_user)
+
+    if args.command == "forget-wifi":
+        if args.reset_studio_access:
+            ok, err = auth.reset_access()
+            if not ok:
+                sys.stderr.write(f"{err}\n")
+                return 1
+            sys.stdout.write("Studio access reset to first-boot onboarding.\n")
+        removed = network.forget_all_wifi()
+        if removed:
+            sys.stdout.write(f"Cleared {len(removed)} Wi-Fi profile(s): {', '.join(removed)}.\n")
+        else:
+            sys.stdout.write("No saved Wi-Fi profiles found (cloud-init/netplan cleaned).\n")
+        sys.stdout.write(
+            f"Reboot (or unplug Ethernet) to start the {config.hotspot_ssid} setup hotspot.\n"
+        )
+        return 0
+
     daemon = NetsetupDaemon(config, network=network, auth=auth)
     _install_signal_handlers(daemon)
     daemon.run()

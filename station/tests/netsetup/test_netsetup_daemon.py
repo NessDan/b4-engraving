@@ -766,3 +766,108 @@ def test_cli_returns_config_error_exit_on_missing_explicit_config(
     assert code == CONFIG_ERROR_EXIT
     captured = capsys.readouterr()
     assert "does not exist" in captured.err
+
+
+def test_nmcli_forget_all_wifi_deletes_only_wifi_and_neutralizes_cloud_init(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    cfg.dnsmasq_conf_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.dnsmasq_conf_path.write_text("address=/#/10.42.0.1\n", encoding="utf-8")
+    cloud_dir = tmp_path / "cloud"
+    cloud_dir.mkdir()
+    netplan_file = tmp_path / "50-cloud-init.yaml"
+    netplan_file.write_text(
+        "network:\n"
+        "  version: 2\n"
+        "  wifis:\n"
+        "    wlan0:\n"
+        "      access-points:\n"
+        "        Home:\n"
+        "          password: pw\n",
+        encoding="utf-8",
+    )
+
+    seen: list[list[str]] = []
+
+    def runner(cmd: Sequence[str], _stdin: str | None, _timeout: float) -> CommandResult:
+        seen.append(list(cmd))
+        if cmd[:6] == ["nmcli", "-t", "-e", "yes", "-f", "UUID,TYPE,NAME"]:
+            return CommandResult(
+                0,
+                "1111:802-3-ethernet:Wired connection 1\n"
+                "2222:802-11-wireless:netplan-wlan0-HomeWiFi\n"
+                "3333:802-11-wireless:laser-setup-ap\n"
+                "4444:loopback:lo\n",
+                "",
+            )
+        return CommandResult(0, "", "")
+
+    removed = NmcliBackend(cfg, runner=runner).forget_all_wifi(
+        cloud_dir=cloud_dir, netplan_file=netplan_file
+    )
+    assert removed == ["netplan-wlan0-HomeWiFi", "laser-setup-ap"]
+    assert ["nmcli", "connection", "delete", "uuid", "2222"] in seen
+    assert ["nmcli", "connection", "delete", "uuid", "3333"] in seen
+    assert ["nmcli", "connection", "delete", "uuid", "1111"] not in seen
+    assert ["nmcli", "connection", "delete", "uuid", "4444"] not in seen
+    assert not cfg.dnsmasq_conf_path.exists()
+    assert (cloud_dir / "cloud-init.disabled").is_file()
+    rewritten = netplan_file.read_text(encoding="utf-8")
+    assert "wifis:" not in rewritten
+    assert "renderer: NetworkManager" in rewritten
+    assert ["netplan", "generate"] in seen
+
+
+def test_cli_forget_wifi_with_reset_studio_access_resets_web_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from laserstation.netsetup import __main__ as netsetup_cli  # noqa: PLC0415
+    from laserstation.spool import Spool  # noqa: PLC0415
+    from laserstation.web.store import WebStore  # noqa: PLC0415
+
+    spool = tmp_path / "spool"
+    Spool(spool).ensure_layout()
+    state_dir = tmp_path / "web-state"
+    state_dir.mkdir()
+    web_toml = tmp_path / "web.toml"
+    web_toml.write_text(
+        f'listen = "127.0.0.1"\nport = 8080\nrequire_password = true\n'
+        f"spool_dir = {json.dumps(str(spool))}\n"
+        f"run_status = {json.dumps(str(tmp_path / 'status.json'))}\n"
+        f"state_dir = {json.dumps(str(state_dir))}\n",
+        encoding="utf-8",
+    )
+    store = WebStore(state_dir / "web.db")
+    try:
+        store.set_passwordless()
+        assert store.auth_mode() == "none"
+    finally:
+        store.close()
+
+    net_toml = tmp_path / "netsetup.toml"
+    net_toml.write_text(
+        f'hotspot_ssid = "B4-Laser-Setup"\n'
+        f"status_path = {json.dumps(str(tmp_path / 'net-status.json'))}\n"
+        f"dnsmasq_conf_path = {json.dumps(str(tmp_path / 'captive.conf'))}\n"
+        f"web_config = {json.dumps(str(web_toml))}\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        NmcliBackend,
+        "forget_all_wifi",
+        lambda self, **_kw: ["netplan-wlan0-Home"],
+    )
+    code = netsetup_cli.main(["--config", str(net_toml), "forget-wifi", "--reset-studio-access"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "Studio access reset" in out
+    assert "netplan-wlan0-Home" in out
+    assert "B4-Laser-Setup" in out
+
+    check = WebStore(state_dir / "web.db")
+    try:
+        assert check.auth_mode() == "unconfigured"
+    finally:
+        check.close()

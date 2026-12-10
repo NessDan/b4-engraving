@@ -64,7 +64,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--config", default=DEFAULT_WEB_CONFIG, help="the page's configuration")
     parser.add_argument(
-        "command", nargs="?", default="serve", choices=("serve", "set-password", "clear-password")
+        "command",
+        nargs="?",
+        default="serve",
+        choices=("serve", "set-password", "clear-password", "reset-auth"),
     )
     args = parser.parse_args(argv)
     try:
@@ -76,6 +79,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _set_password(config)
     if args.command == "clear-password":
         return _clear_password(config)
+    if args.command == "reset-auth":
+        return _reset_auth(config)
     return _serve(config)
 
 
@@ -122,6 +127,21 @@ def _clear_password(config: WebConfig) -> int:
     finally:
         store.close()
     sys.stdout.write("The web page now runs without a password.\n")
+    return 0
+
+
+def _reset_auth(config: WebConfig) -> int:
+    try:
+        config.state_dir.mkdir(parents=True, exist_ok=True)
+        store = WebStore(config.state_dir / DATABASE_NAME)
+    except (OSError, sqlite3.Error) as exc:
+        sys.stderr.write(f"The page's folder {config.state_dir} cannot be used: {exc}.\n")
+        return CONFIG_ERROR_EXIT
+    try:
+        store.reset_auth()
+    finally:
+        store.close()
+    sys.stdout.write("The web page's access choice is reset to first-boot onboarding.\n")
     return 0
 
 

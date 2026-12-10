@@ -56,6 +56,15 @@ sudo systemctl restart laser-netsetup
 
 To disable the auto-hotspot completely on an Ethernet-only Pi, mask or disable the unit (`sudo systemctl disable --now laser-netsetup.service`); future runs of `bootstrap.sh` preserve disabled and masked units.
 
+To wipe all saved Wi-Fi profiles (including Raspberry Pi Imager's `cloud-init`/`netplan` seed) and test the first-boot hotspot flow — or prep a configured SD card to hand to someone else — run:
+
+```sh
+sudo env PYTHONPATH=/opt/laser-station/current/src \
+  python3 -m laserstation.netsetup forget-wifi --reset-studio-access && sudo reboot
+```
+
+*(Omit `--reset-studio-access` to keep the existing Studio Access choice while only forgetting saved Wi-Fi networks.)*
+
 ## Later updates
 
 Commit your changes and run `deploy\deploy.ps1`. It refuses to install while a job is armed or engraving, and refuses a release that cannot parse `/etc/laser-station/station.toml`.

@@ -89,6 +89,21 @@ def test_clear_password_switches_store_to_passwordless(tmp_path: Path) -> None:
         store.close()
 
 
+def test_reset_auth_returns_store_to_unconfigured_onboarding(tmp_path: Path) -> None:
+    config = write_config(tmp_path)
+    first = webd("--config", str(config), "set-password", stdin="correct horse\n")
+    assert first.returncode == 0, first.stderr
+    done = webd("--config", str(config), "reset-auth")
+    assert done.returncode == 0, done.stderr
+    assert "first-boot onboarding" in done.stdout
+    store = WebStore(tmp_path / "state" / "web.db")
+    try:
+        assert store.password_hash() is None
+        assert store.auth_mode() == "unconfigured"
+    finally:
+        store.close()
+
+
 def test_a_short_password_is_refused(tmp_path: Path) -> None:
     config = write_config(tmp_path)
     done = webd("--config", str(config), "set-password", stdin="short\n")

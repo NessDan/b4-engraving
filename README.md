@@ -134,11 +134,93 @@ Open **`http://127.0.0.1:8080`** in your browser — design, run the burn previe
 | **Display (Optional)** | Adafruit Mini PiTFT 1.14" (ST7789 SPI, 240×135, 2 GPIO buttons) — see [`docs/contracts/ui.md`](docs/contracts/ui.md) |
 | **Interlock Input** | Standard ComMarker B4 foot pedal connected to the controller's pedal input bit |
 
-### Deploying to a Raspberry Pi
+### Raspberry Pi Setup (Step-by-Step from a Blank microSD Card)
 
-1. **Install & harden the Pi:** Follow [`deploy/README.md`](deploy/README.md) to run `deploy/bootstrap.sh` (installs apt/PyPI pinned deps including `dnsmasq-base`, udev rules, and system users) and `deploy/install.sh` (installs the `laser-station`, `laser-web`, and `laser-netsetup` systemd services and verifies sandboxing with `deploy/check-sandbox.sh`).
-2. **Zero-SSH Wi-Fi & Studio Access onboarding:** On any new network (such as a new shop or event), `laser-netsetup.service` automatically opens the `B4-Laser-Setup` hotspot (`10.42.0.1`) when offline — scan the Mini PiTFT QR code or join `B4-Laser-Setup` for one-step Wi-Fi + Studio Access setup (passwordless for home Wi-Fi or password-protected for shared networks). When already on LAN, open `http://laser-pi.local` to choose Studio Access in the browser.
-3. **Commission safely on real hardware:** Follow [`docs/commissioning.md`](docs/commissioning.md) **in order** — starting with an EZCAD2 capture on Windows (Part A) to extract your exact `.cor` lens table and controller parameters, then dry-run verification on the Pi with `laserctl doctor` (Part B), first low-energy marks & stop tests (Part C), test-grid material calibration (Part D), and your first web-queued job (Part E).
+Follow these steps to set up a fresh Raspberry Pi 4 from a blank microSD card — including how to enable the Mini PiTFT screen and test the zero-SSH Wi-Fi setup hotspot (or prep an SD card to gift someone else).
+
+#### Step 1 · Flash Raspberry Pi OS Lite (64-bit)
+
+1. Open **Raspberry Pi Imager** and choose:
+   - **Raspberry Pi Device:** `Raspberry Pi 4`
+   - **Operating System:** **Raspberry Pi OS (other) → Raspberry Pi OS Lite (64-bit)** *(Debian 13 Trixie)*
+   - **Storage:** your microSD card
+2. Click **Next → Edit Settings** (OS Customisation):
+   - **General:**
+     - **Hostname:** `laser-pi` *(makes the Pi reachable at `http://laser-pi.local`)*
+     - **Username & password:** `pi` (or your preferred username, e.g. `nessdan`)
+     - **Configure wireless LAN:**
+       - *Bootstrapping over an Ethernet cable (easiest way to test the Wi-Fi hotspot right after):* leave **Configure wireless LAN unchecked**.
+       - *Bootstrapping over Wi-Fi:* enter your home Wi-Fi SSID, password, and Wireless LAN country (e.g. `US`).
+   - **Services:**
+     - Tick **Enable SSH** and select **Allow public-key authentication only**, pasting your PC's SSH public key (`~/.ssh/id_ed25519.pub` or `~/.ssh/id_rsa.pub`). `deploy\deploy.ps1` uses non-interactive SSH key authentication.
+3. Flash the microSD card, insert it into the Pi, power the Pi on, and wait **60–90 seconds** for first boot to finish.
+
+#### Step 2 · Bootstrap & Install `b4-engraving`
+
+From your Windows PC in this repository:
+
+```powershell
+# If you used username 'pi' in Imager:
+deploy\deploy.ps1 -Bootstrap
+
+# Or if you chose another username (e.g. nessdan):
+deploy\deploy.ps1 -Pi nessdan@laser-pi.local -Bootstrap
+```
+
+This installs all required Debian packages (including `dnsmasq-base` for the Wi-Fi hotspot) and hash-pinned `svgelements`, enables SPI, creates the isolated `laser` and `laserweb` users, installs the USB udev rule, and starts `laser-station` (safely in **simulated mode**), `laser-web`, and `laser-netsetup`.
+
+<details>
+<summary>Alternative: Install from macOS / Linux or directly on the Pi</summary>
+
+SSH into the Pi and run:
+
+```sh
+git clone https://github.com/NessDan/b4-engraving.git /tmp/b4-engraving
+cd /tmp/b4-engraving
+git show -s --format=%cd-%h --date=format:%Y%m%d-%H%M%S HEAD > VERSION
+sudo sh deploy/bootstrap.sh
+sudo sh deploy/install.sh
+sudo sh /opt/laser-station/current/deploy/check-sandbox.sh
+```
+
+</details>
+
+Optional sandbox self-check over SSH (every probe should print `ok`):
+
+```powershell
+ssh <your-user>@laser-pi.local "sudo sh /opt/laser-station/current/deploy/check-sandbox.sh"
+```
+
+#### Step 3 (Optional) · Enable the Adafruit Mini PiTFT 1.14" Screen & Buttons
+
+Fresh installs start headless (`display.kind = "png"`, `buttons.kind = "none"`). If your Pi has the **Adafruit Mini PiTFT 1.14"** plugged onto its GPIO header, enable it and reboot so `/dev/spidev0.0` is active:
+
+```powershell
+ssh <your-user>@laser-pi.local "sudo sed -i -e '/^\[display\]/,/^\[/ s/^kind = \"png\"/kind = \"st7789\"/' -e '/^\[buttons\]/,/^\[/ s/^kind = \"none\"/kind = \"two\"/' /etc/laser-station/station.toml && sudo reboot"
+```
+
+#### Step 4 · Open the Studio or Test the Zero-SSH Wi-Fi Captive Portal
+
+- **Option A — Already on your home Wi-Fi / Ethernet:**
+  Open **`http://laser-pi.local`** from any phone or laptop on your network. On first visit, pick **No password (trusted home Wi-Fi)** or **Set a studio password** (great for events/shared networks), and explore the studio safely in **simulated mode**. You can switch or change Studio Access anytime under **Presets & Setup → Studio Access & Network**.
+- **Option B — Test the `B4-Laser-Setup` Captive Portal & QR Code (or Prep an SD Card to Gift Someone):**
+  - *If you bootstrapped over Ethernet:* simply **unplug the Ethernet cable** (and optionally reboot so you see the ~20 s boot flow instead of waiting the 45 s disconnect grace period).
+  - *If you bootstrapped over Wi-Fi:* run one command to wipe all saved Wi-Fi profiles (including Raspberry Pi Imager's `cloud-init`/`netplan` seed) and reset first-boot Studio Access, then reboot into clean out-of-the-box mode:
+    ```powershell
+    ssh <your-user>@laser-pi.local "sudo env PYTHONPATH=/opt/laser-station/current/src python3 -m laserstation.netsetup forget-wifi --reset-studio-access && sudo reboot"
+    ```
+  - **What happens ~20 seconds after boot:**
+    1. With no known network reachable, `laser-netsetup` opens the **`B4-Laser-Setup`** Wi-Fi hotspot (`10.42.0.1`).
+    2. If the Mini PiTFT is enabled, it automatically displays a **scannable Wi-Fi QR code** (`WIFI SETUP · B4-LASER-SETUP`).
+    3. Scan the QR code with your phone camera (or join **`B4-Laser-Setup`** in Wi-Fi settings). A captive-portal sheet pops up automatically (or browse to `http://10.42.0.1`).
+    4. Select your Wi-Fi network, enter its password, choose **No password** or **Protect with a password** for Studio Access, and tap **Connect**.
+    5. The hotspot closes, the Pi connects to your Wi-Fi, the Mini PiTFT updates its **`wifi`** page (press **Button A** to view `LASER-PI.LOCAL`, LAN IP, and a scannable studio URL QR code), and **`http://laser-pi.local`** opens straight into B4 Engraving.
+
+#### Step 5 · Commission Before Driving Real Laser Hardware
+
+Every fresh install runs in **`mode = "simulated"`** and never touches real USB laser hardware until commissioned. When you're ready to connect a physical ComMarker B4, follow [`docs/commissioning.md`](docs/commissioning.md) **in order** — or, if you are moving an already-commissioned laser onto a fresh SD card, copy over its `/etc/laser-station/station.toml` and `/etc/laser-station/ezcad/` `.cor` calibration files and restart `laser-station` and `laser-web`.
+
+For full service details, installed paths, and later updates (`deploy\deploy.ps1`), see [`deploy/README.md`](deploy/README.md).
 
 ---
 
