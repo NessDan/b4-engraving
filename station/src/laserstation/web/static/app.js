@@ -427,6 +427,7 @@ function render(data) {
   renderMaterials(data.settings_error);
   renderStation(data.station);
   syncRedPreview(data.preview_settings);
+  if (design.mode === "edit" && design.replacingRef) renderPreviewButton();
 }
 
 // Which step at the machine is lit: {past, now} (steps before `past` are done), or null when
@@ -759,6 +760,9 @@ const design = {
   patternGap: 2,
   play: 0,
   playEnd: 0,
+  playLoop: false,
+  queuedRef: null,
+  replacingRef: null,
   following: false,
   faceKey: "",
   paletteKey: "",
@@ -2075,6 +2079,23 @@ function renderAlert(s) {
 
 // ------------------------------------------------------------------- preview and queue
 
+const WAITING_STAGES = new Set(["sent", "taken", "received", "queued", "ready", "previewing"]);
+
+function findJobByRef(ref) {
+  if (!ref || !state.jobs) return null;
+  return state.jobs.find((j) => j.job_id === ref.job_id && j.attempt === ref.attempt) || null;
+}
+
+function activeReplacingRef() {
+  if (!design.replacingRef) return null;
+  const job = findJobByRef(design.replacingRef);
+  if (job && !WAITING_STAGES.has(job.stage)) {
+    design.replacingRef = null;
+    return null;
+  }
+  return design.replacingRef;
+}
+
 function renderPreviewButton() {
   const s = design.last;
   const button = $("preview");
@@ -2082,9 +2103,12 @@ function renderPreviewButton() {
   button.disabled = !s || s.empty || busy;
   button.classList.toggle("busy", busy);
   button.hidden = design.mode !== "edit";
-  $("pv-queue").hidden = design.mode !== "preview";
-  $("go").hidden = design.mode === "queued";
-  $("preview-text").textContent = busy ? "Converting it as the station will…" : "Preview engraving";
+  $("go").hidden = design.mode !== "edit";
+  $("preview-text").textContent = busy
+    ? "Sending preview to laser…"
+    : activeReplacingRef()
+      ? "Update laser preview"
+      : "Preview & send to laser";
   $("editor").dataset.mode = design.mode;
   if (design.mode !== "edit") {
     $("rough").hidden = true;
@@ -2112,21 +2136,27 @@ async function runPreview() {
     toast("A font of this design did not load, so it cannot be previewed yet. Try again in a moment.", "error");
     return;
   }
-  const asked = ++design.asked;
-  const key = designKey();
   const material = $("material").value || null;
+  if (!material) {
+    setAlert("Pick a material preset first.");
+    return;
+  }
   const passes = window.LaserControls ? window.LaserControls.expandedPasses() : null;
   if (window.LaserControls && window.LaserControls.hasLimitError()) {
     dropStalePreview();
     setAlert(window.LaserControls.limitError());
     return;
   }
+  const asked = ++design.asked;
+  const key = designKey();
+  const label = currentLabel();
   design.pending = true;
   stopPlay();
   renderPreviewButton();
   renderPreviewBar();
   try {
-    const sent = { svg: editor.toSVG(), name: `${currentLabel()}.svg`, material, colours: editor.colours() };
+    if (rp.dirty) await saveRedPreviewNow();
+    const sent = { svg: editor.toSVG(), name: `${label}.svg`, material, colours: editor.colours() };
     if (passes && passes.length) sent.passes = passes;
     // the design travels with the check, so the job can be opened in the editor again; one the
     // Pi would not keep is left out (the check itself never depends on it)
@@ -2142,22 +2172,38 @@ async function runPreview() {
       return;
     }
     const answer = await api("POST", "/api/v1/designs/check", sent, undefined, LONG_WAIT_MS);
-    if (asked !== design.asked) return; // a newer preview was asked for
-    if (key !== designKey()) return; // changed meanwhile: this answer is for something else
+    if (asked !== design.asked || key !== designKey()) return;
     if (answer.refusal) {
       dropStalePreview();
       setAlert(`The station cannot engrave this: ${answer.refusal}`);
       return;
     }
-    design.check = { ...answer, material, passes };
-    const entering = design.mode !== "preview";
-    design.mode = "preview";
-    editor.showPreview(answer.paths);
-    $("pv-scrub").value = "1000";
-    if (entering) {
-      renderPreviewBar();
-      $("face").closest(".face-wrap").scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "nearest" });
+    const prev = activeReplacingRef();
+    if (prev) {
+      design.replacingRef = null;
+      try {
+        await api("POST", `/api/v1/jobs/${prev.job_id}/${prev.attempt}/cancel`, {});
+      } catch (error) {
+        // already finished or cancelled meanwhile: continue queueing the updated preview
+      }
     }
+    const payload = { sha256: answer.sha256, material, label };
+    if (passes && passes.length) payload.passes = passes;
+    const queued = await api("POST", "/api/v1/jobs", payload);
+    if (asked !== design.asked) {
+      toast(`Sent "${label}" to the station for red-light preview.`, "ok");
+      poll(true);
+      return;
+    }
+    design.check = { ...answer, material, passes };
+    design.queuedRef = { job_id: queued.job_id, attempt: queued.attempt || 1 };
+    design.mode = "queued";
+    editor.showPreview(answer.paths);
+    renderPreviewBar();
+    $("face").closest(".face-wrap").scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "nearest" });
+    startBurnLoop();
+    toast(`Sent "${label}" to the station for red-light preview.`, "ok");
+    poll(true);
   } catch (error) {
     if (asked === design.asked) {
       dropStalePreview();
@@ -2174,6 +2220,13 @@ async function runPreview() {
 }
 
 function leavePreviewMode() {
+  if (design.queuedRef) {
+    const job = findJobByRef(design.queuedRef);
+    if (!job || (WAITING_STAGES.has(job.stage) && !job.cancel_asked)) {
+      design.replacingRef = design.queuedRef;
+    }
+  }
+  design.queuedRef = null;
   design.mode = "edit";
   design.check = null;
   design.following = false;
@@ -2182,6 +2235,8 @@ function leavePreviewMode() {
 }
 
 function queuedJob() {
+  const byRef = findJobByRef(design.queuedRef);
+  if (byRef) return byRef;
   const sha = design.check && design.check.sha256;
   if (!sha || !state.jobs) return null;
   const ours = state.jobs.filter((job) => job.artwork.includes(sha));
@@ -2195,35 +2250,30 @@ function renderPreviewBar() {
   if (design.last) renderContext(design.last);
   if (!shown) return;
   const check = design.check;
-  const queued = design.mode === "queued";
-  bar.dataset.state = queued ? "queued" : "preview";
+  bar.dataset.state = "queued";
   const material = chosenMaterial();
-  const activePasses = window.LaserControls ? window.LaserControls.expandedPasses() : null;
-  const sameMaterial = Boolean(material && check.material === material.name);
-  const samePasses = JSON.stringify(check.passes || null) === JSON.stringify(activePasses || null);
-  const job = queued ? queuedJob() : null;
+  const job = queuedJob();
   const engraved = Boolean(job && job.stage === "done");
-  $("pv-title").textContent = !queued
-    ? "This is exactly what the laser will mark"
-    : engraved
-      ? "Engraved."
-      : "Queued. The rest happens at the machine.";
-  $("pv-time").textContent =
-    (queued || (sameMaterial && samePasses)) && typeof check.estimate_s === "number"
-      ? `about ${Math.ceil(check.estimate_s)} s`
-      : "";
-  let detail = "";
-  if (design.pending) detail = "Converting it again for these laser settings…";
-  else if (queued) detail = job ? STAGE_WORDS[job.stage] || job.stage : "Sent to the station.";
-  else if (sameMaterial && samePasses) {
-    const bits = [`On ${material.display_name}`];
-    if (typeof check.pass_count === "number" && check.pass_count > 1) bits.push(`${check.pass_count} passes`);
-    if (typeof check.total_dose_j_mm2 === "number") bits.push(`${check.total_dose_j_mm2.toFixed(2)} J/mm²`);
-    detail = `${bits.join(" · ")}.`;
+  const terminal = Boolean(job && !WAITING_STAGES.has(job.stage) && job.stage !== "marking" && job.stage !== "started");
+  if ((engraved || terminal) && design.playLoop) {
+    stopPlay();
+    if (design.editor) design.editor.setBurnProgress(null);
+    $("pv-scrub").value = "1000";
   }
-  $("pv-detail").textContent = detail;
+  $("pv-title").textContent = engraved
+    ? "Engraved."
+    : terminal
+      ? STAGE_WORDS[job.stage] || "Finished."
+      : "Sent to laser — red preview ready.";
+  $("pv-time").textContent = typeof check.estimate_s === "number" ? `about ${Math.ceil(check.estimate_s)} s` : "";
+  const stageText = job ? STAGE_WORDS[job.stage] || job.stage : "Waiting for the station…";
+  const bits = [stageText];
+  if (material) bits.push(`On ${material.display_name}`);
+  if (typeof check.pass_count === "number" && check.pass_count > 1) bits.push(`${check.pass_count} passes`);
+  if (typeof check.total_dose_j_mm2 === "number") bits.push(`${check.total_dose_j_mm2.toFixed(2)} J/mm²`);
+  $("pv-detail").textContent = bits.join(" · ");
   const ignored = check.ignored || [];
-  $("pv-ignored").hidden = !ignored.length || queued;
+  $("pv-ignored").hidden = !ignored.length;
   const count = ignored.reduce((sum, item) => sum + Number(item[1] || 0), 0);
   $("pv-ignored-sum").textContent = `Not engraved: ${count} ${count === 1 ? "thing" : "things"}`;
   $("pv-ignored-list").replaceChildren(
@@ -2232,45 +2282,40 @@ function renderPreviewBar() {
   const warnings = Array.isArray(check.warnings) ? check.warnings : [];
   const warnEl = $("pv-warnings");
   if (warnEl) {
-    warnEl.hidden = !warnings.length || queued;
+    warnEl.hidden = !warnings.length;
     warnEl.textContent = warnings.join(" ");
   }
-  $("pv-note").textContent = !queued && !samePasses ? "Laser settings changed: previewing again…" : "";
-  $("pv-queue").disabled = design.pending || !sameMaterial || !samePasses || !check.sha256;
-  $("pv-edit").hidden = queued;
-  $("pv-new").hidden = !queued;
-  $("pv-again").hidden = !queued;
-  $("pv-save").hidden = !queued;
+  $("pv-note").textContent = "";
+  const canCancel =
+    !design.pending &&
+    Boolean(design.queuedRef) &&
+    (!job || (WAITING_STAGES.has(job.stage) && !job.cancel_asked));
+  $("pv-cancel").hidden = !canCancel;
+  $("pv-cancel").disabled = false;
+  $("pv-new").hidden = false;
+  $("pv-again").hidden = false;
+  $("pv-save").hidden = false;
 }
 
-async function queueDesign() {
-  const check = design.check;
-  const material = chosenMaterial();
-  const passes = window.LaserControls ? window.LaserControls.expandedPasses() : null;
-  const samePasses = JSON.stringify(check && check.passes ? check.passes : null) === JSON.stringify(passes || null);
-  if (!check || design.pending || !material || check.material !== material.name || !samePasses || design.mode !== "preview") {
-    return;
-  }
-  $("pv-queue").disabled = true;
-  const label = currentLabel();
+async function cancelQueuedPreview() {
+  const ref = design.queuedRef;
+  if (!ref) return;
+  $("pv-cancel").disabled = true;
   try {
-    if (rp.dirty) await saveRedPreviewNow();
-    const payload = { sha256: check.sha256, material: material.name, label };
-    if (passes && passes.length) payload.passes = passes;
-    await api("POST", "/api/v1/jobs", payload);
-    // left the preview meanwhile: the job is queued, and the editor stays where the person is
-    if (design.check === check && design.mode === "preview") design.mode = "queued";
-    toast(`Queued "${label}". The station names it on its screen when it is next.`, "ok");
+    await api("POST", `/api/v1/jobs/${ref.job_id}/${ref.attempt}/cancel`, {});
+    design.queuedRef = null;
+    design.replacingRef = null;
+    if (design.editor) design.editor.showPreview(null);
+    toast("Cancelled preview on the station.", "ok");
+    poll(true);
   } catch (error) {
     toast(error.message, "error");
+    $("pv-cancel").disabled = false;
   }
-  renderPreviewButton();
-  renderPreviewBar();
-  if (design.last) renderContext(design.last);
-  poll(true);
 }
 
 function stopPlay() {
+  design.playLoop = false;
   if (design.play) cancelAnimationFrame(design.play);
   clearTimeout(design.playEnd);
   design.play = 0;
@@ -2286,11 +2331,53 @@ function setPlayButton(playing) {
   $("pv-play-icon").className = `icon ${playing ? "i-pause" : "i-play"}`;
 }
 
+function startBurnLoop() {
+  const editor = design.editor;
+  if (!editor) return;
+  stopPlay();
+  const scrub = $("pv-scrub");
+  if (reducedMotion()) {
+    scrub.value = "1000";
+    editor.setBurnProgress(null);
+    return;
+  }
+  const sweepMs = 2500;
+  const holdMs = 700;
+  const cycleMs = sweepMs + holdMs;
+  const from = Number(scrub.value) >= 1000 ? 0 : Number(scrub.value) / 1000;
+  const start = performance.now() - from * sweepMs;
+  design.playLoop = true;
+  setPlayButton(true);
+  const step = (now) => {
+    if (!design.playLoop || design.mode === "edit") {
+      stopPlay();
+      return;
+    }
+    const phase = (now - start) % cycleMs;
+    if (phase < sweepMs) {
+      const t = phase / sweepMs;
+      scrub.value = String(Math.round(t * 1000));
+      editor.setBurnProgress(t);
+    } else {
+      scrub.value = "1000";
+      editor.setBurnProgress(null);
+    }
+    design.play = requestAnimationFrame(step);
+  };
+  design.play = requestAnimationFrame(step);
+}
+
 // Play runs here, not in the editor, so the scrubber moves with the sweep.
 function playBurn() {
   const editor = design.editor;
   if (design.play) {
     stopPlay();
+    return;
+  }
+  const job = queuedJob();
+  const stillWaiting = !job || WAITING_STAGES.has(job.stage);
+  if (stillWaiting) {
+    startBurnLoop();
     return;
   }
   const scrub = $("pv-scrub");
@@ -2465,39 +2552,34 @@ function onMaterialChange() {
   scheduleRough();
   renderMaterialNote();
   applyPalette();
-  if (design.mode === "queued") {
+  if (design.mode !== "edit") {
     if (design.editor) design.editor.showPreview(null);
     if (design.mode !== "edit") leavePreviewMode();
-  } else if (design.mode === "preview") {
-    if (design.check || design.pending) runPreview(); // the station converts it again
-    else leavePreviewMode();
   }
   renderPreviewBar();
 }
 
 function onPassesChange() {
   scheduleRough();
-  if (design.mode === "queued") {
+  if (design.mode !== "edit") {
     if (design.editor) design.editor.showPreview(null);
     if (design.mode !== "edit") leavePreviewMode();
-  } else if (design.mode === "preview") {
-    if (design.check || design.pending) runPreview();
-    else leavePreviewMode();
   }
   renderPreviewBar();
 }
 
 function bindPreview() {
   $("preview").addEventListener("click", runPreview);
-  $("pv-edit").addEventListener("click", () => design.editor.showPreview(null));
   $("pv-again").addEventListener("click", () => design.editor.showPreview(null));
+  $("pv-cancel").addEventListener("click", cancelQueuedPreview);
   $("pv-new").addEventListener("click", () => {
+    design.queuedRef = null;
+    design.replacingRef = null;
     design.labelEdited = false;
     design.editor.setTool("select");
     design.editor.clear();
     toast("A new design. Undo brings the last one back.", "info");
   });
-  $("pv-queue").addEventListener("click", queueDesign);
   $("pv-save").addEventListener("click", () => openDesigns($("pv-save")));
   $("pv-play").addEventListener("click", playBurn);
   $("pv-scrub").addEventListener("input", () => {
@@ -2615,6 +2697,8 @@ async function replaceDesign(value, name) {
     return false;
   }
   if (!editor.state().empty && !(await askConfirm("Replace the design on the work area?", "Replace"))) return false;
+  design.queuedRef = null;
+  design.replacingRef = null;
   editor.setTool("select");
   const result = editor.load(value);
   const notes = LaserEditor.loadNotes(result);

@@ -1403,6 +1403,8 @@ class WebApp:
                 503, "The spool folder could not be written, so nothing was asked."
             ) from None
         self._store.mark_cancel_asked(job_id, attempt)
+        with self._queue_lock:
+            self._queued_at.clear()
         _LOG.info("Asked the station to cancel %s attempt %d.", job_id, attempt)
         return {
             "ok": True,

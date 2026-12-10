@@ -206,9 +206,9 @@
             <p id="pv-warnings" class="warn-banner" role="status" hidden></p>
             <p id="pv-note" class="note"></p>
             <div class="pv-actions">
-              <button type="button" id="pv-edit"><span class="icon i-edit" aria-hidden="true"></span><span>Back to editing</span></button>
+              <button type="button" id="pv-again"><span class="icon i-edit" aria-hidden="true"></span><span>Adjust design</span></button>
+              <button type="button" id="pv-cancel" class="danger" hidden><span class="icon i-x" aria-hidden="true"></span><span>Cancel preview</span></button>
               <button type="button" id="pv-new" class="primary"><span class="icon i-plus" aria-hidden="true"></span><span>New design</span></button>
-              <button type="button" id="pv-again"><span class="icon i-edit" aria-hidden="true"></span><span>Edit this one</span></button>
               <button type="button" id="pv-save"><span class="icon i-bookmark" aria-hidden="true"></span><span>Save this design</span></button>
             </div>
           </div>
@@ -386,8 +386,7 @@
 
         <label class="field label-field">Name on the station's screen <input id="label" type="text" maxlength="80" autocomplete="off" placeholder="design"></label>
         <div id="go" class="go">
-          <button type="button" id="preview" class="primary wide preview-go" disabled><span class="icon i-eye" aria-hidden="true"></span><span id="preview-text">Preview engraving</span></button>
-          <button type="button" id="pv-queue" class="primary wide preview-go" hidden><span class="icon i-check" aria-hidden="true"></span><span>Queue</span></button>
+          <button type="button" id="preview" class="primary wide preview-go" disabled><span class="icon i-target" aria-hidden="true"></span><span id="preview-text">Preview &amp; send to laser</span></button>
           <span id="rough" class="rough" role="note" hidden></span>
           <p id="rough-note" class="rough-note" hidden></p>
         </div>
@@ -531,14 +530,12 @@
     <button type="button" id="preset-close" class="icon-only quiet" aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
   </div>
   <div class="preset-form">
-    <div class="lp-grid two">
-      <label class="lp-field" for="preset-name"><span>Preset name</span><input id="preset-name" type="text" maxlength="60" autocomplete="off" placeholder="e.g. Brown Leather, Slate, Dark Steel"></label>
-      <div class="lp-field">
-        <label class="lp-label" for="preset-surface">Canvas color (visual only)</label>
-        <div class="surface-picker-row">
-          <span id="preset-surface-swatch" class="swatch swatch-sample" aria-hidden="true">Aa</span>
-          <select id="preset-surface"></select>
-        </div>
+    <label class="lp-field" for="preset-name"><span>Preset name</span><input id="preset-name" type="text" maxlength="60" autocomplete="off" placeholder="e.g. Brown Leather, Slate, Dark Steel"></label>
+    <div class="lp-field">
+      <label class="lp-label" for="preset-surface">Canvas color (visual only)</label>
+      <div class="surface-picker-row">
+        <span id="preset-surface-swatch" class="swatch swatch-sample" aria-hidden="true">Aa</span>
+        <select id="preset-surface"></select>
       </div>
     </div>
     <p class="preset-visual-hint">Sets the 2D editor background and light/dark mark preview only — zero effect on laser power or speed.</p>
