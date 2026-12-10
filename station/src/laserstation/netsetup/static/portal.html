@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>B4 Engraving — Wi-Fi Setup</title>
+<link rel="stylesheet" href="/static/portal.css">
+<script src="/static/portal.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <div>
+        <h1>B4 Engraving</h1>
+        <p class="subtitle">Wi-Fi Setup</p>
+      </div>
+    </div>
+    <span id="hotspot-pill" class="pill">Setup Hotspot</span>
+  </div>
+</header>
+
+<main class="container">
+  <section id="error-banner" class="banner banner-error" role="alert" hidden></section>
+
+  <form id="setup-form" class="stack" novalidate>
+    <section class="card" aria-labelledby="wifi-heading">
+      <div class="card-head">
+        <div>
+          <span class="step-label">Step 1</span>
+          <h2 id="wifi-heading">Choose Wi-Fi Network</h2>
+        </div>
+        <button type="button" id="rescan-btn" class="btn-secondary">Rescan</button>
+      </div>
+
+      <p id="scan-status" class="muted" aria-live="polite">Loading nearby networks…</p>
+      <div id="network-list" class="network-list" role="listbox" aria-label="Nearby Wi-Fi networks"></div>
+
+      <div class="field">
+        <label for="ssid-input">Network name (SSID)</label>
+        <input
+          id="ssid-input"
+          name="ssid"
+          type="text"
+          maxlength="32"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          placeholder="Tap a network above or type its name"
+          required
+        >
+      </div>
+
+      <div id="wifi-password-field" class="field">
+        <div class="label-row">
+          <label for="wifi-password">Wi-Fi password</label>
+          <span id="wifi-password-hint" class="hint">Leave blank for an open network</span>
+        </div>
+        <div class="password-row">
+          <input
+            id="wifi-password"
+            name="password"
+            type="password"
+            maxlength="128"
+            autocomplete="off"
+            placeholder="Enter Wi-Fi password"
+          >
+          <button type="button" id="toggle-wifi-pw" class="btn-ghost" aria-pressed="false">Show</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="access-heading">
+      <div class="card-head">
+        <div>
+          <span class="step-label">Step 2</span>
+          <h2 id="access-heading">Studio Access</h2>
+        </div>
+      </div>
+
+      <div id="access-configured" class="notice" hidden>
+        <p class="notice-title">Existing studio access settings will be preserved.</p>
+        <p class="muted">
+          Studio access is already configured on this machine. Only the Wi-Fi network will be updated;
+          to change studio password settings later, open Presets &amp; Setup once connected.
+        </p>
+      </div>
+
+      <div id="access-picker" class="stack-sm" hidden>
+        <p class="muted">
+          Choose how phones and laptops on your Wi-Fi open the B4 Engraving studio page.
+        </p>
+
+        <label class="choice" for="auth-none">
+          <input id="auth-none" type="radio" name="auth_mode" value="none" checked>
+          <span class="choice-body">
+            <span class="choice-title">No password (trusted home Wi-Fi)</span>
+            <span class="choice-desc">
+              Anyone on your Wi-Fi can open the studio and queue red-dot previews. Only the physical
+              foot pedal at the machine can fire the laser.
+            </span>
+          </span>
+        </label>
+
+        <label class="choice" for="auth-password">
+          <input id="auth-password" type="radio" name="auth_mode" value="password">
+          <span class="choice-body">
+            <span class="choice-title">Protect with a studio password</span>
+            <span class="choice-desc">
+              Recommended for shared Wi-Fi, shops, or events. Requires at least 8 characters.
+            </span>
+          </span>
+        </label>
+
+        <div id="studio-password-fields" class="stack-sm" hidden>
+          <div class="field">
+            <label for="studio-password">Studio password</label>
+            <div class="password-row">
+              <input
+                id="studio-password"
+                name="studio_password"
+                type="password"
+                minlength="8"
+                maxlength="1024"
+                autocomplete="new-password"
+                placeholder="At least 8 characters"
+              >
+              <button type="button" id="toggle-studio-pw" class="btn-ghost" aria-pressed="false">Show</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="studio-password-confirm">Confirm studio password</label>
+            <input
+              id="studio-password-confirm"
+              name="studio_password_confirm"
+              type="password"
+              minlength="8"
+              maxlength="1024"
+              autocomplete="new-password"
+              placeholder="Re-enter studio password"
+            >
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <button type="submit" id="connect-btn" class="btn-primary">Connect &amp; Save</button>
+  </form>
+
+  <section id="connecting-card" class="card connecting" hidden aria-live="polite">
+    <div class="status-badge">Connecting</div>
+    <h2 id="connecting-heading">Joining Wi-Fi…</h2>
+    <p id="connecting-copy" class="muted"></p>
+    <div class="url-box">
+      <span class="url-label">Studio URL once on your Wi-Fi</span>
+      <code id="connecting-url" class="url-value"></code>
+    </div>
+    <p class="muted small">
+      If the Wi-Fi password was wrong or the network is out of range, this setup hotspot will
+      reappear automatically in about a minute and display its QR code on the Pi screen.
+    </p>
+  </section>
+
+  <footer class="safety">
+    Only the physical foot pedal at the machine can fire the laser. This setup page only configures Wi-Fi.
+  </footer>
+</main>
+</body>
+</html>

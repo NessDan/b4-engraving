@@ -1,0 +1,47 @@
+# Wi-Fi auto-hotspot and captive portal for headless Raspberry Pi setup.
+#
+# Monitors Ethernet and Wi-Fi via NetworkManager. When the Pi is offline past its
+# grace window, opens a temporary setup Wi-Fi hotspot (B4-Laser-Setup) and serves a
+# local captive portal on port 80 so a phone or laptop can connect the Pi to Wi-Fi
+# and finish first-boot Studio Access setup without SSH. Never touches USB or GPIO.
+#
+# bootstrap.sh installs and enables it alongside /etc/laser-station/netsetup.toml;
+# install.sh restarts it with every release when enabled.
+
+[Unit]
+Description=Engraving station Wi-Fi auto-hotspot and captive portal
+After=NetworkManager.service
+Wants=NetworkManager.service
+Before=laser-web.service
+ConditionPathExists=/etc/laser-station/netsetup.toml
+ConditionPathExists=/opt/laser-station/current/src
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/
+Environment=PYTHONPATH=/opt/laser-station/current/src
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# World-readable live status snapshot (/run/laser-netsetup/status.json) for the
+# Mini PiTFT Wi-Fi screen and the web studio.
+RuntimeDirectory=laser-netsetup
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 -m laserstation.netsetup --config /etc/laser-station/netsetup.toml
+Restart=always
+RestartSec=5
+
+# Never reach the laser controller or the station's job database.
+InaccessiblePaths=-/var/lib/laser-station -/dev/bus/usb
+ProtectHome=yes
+PrivateTmp=yes
+SystemCallArchitectures=native
+
+MemoryMax=128M
+OOMScoreAdjust=500
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

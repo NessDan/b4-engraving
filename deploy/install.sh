@@ -46,7 +46,7 @@ chmod -R u=rwX,go=rX "$dest.tmp"
 
 # The code must at least import before it replaces what is running.
 PYTHONPATH="$dest.tmp/src" PYTHONDONTWRITEBYTECODE=1 python3 -c \
-    "import laserstation.stationd, laserstation.safeoff, laserstation.cli, laserstation.screenoff, laserstation.ui.lampback, laserstation.webd, laserstation.web.child"
+    "import laserstation.stationd, laserstation.safeoff, laserstation.cli, laserstation.screenoff, laserstation.ui.lampback, laserstation.webd, laserstation.web.child, laserstation.netsetup"
 
 # Verify the release accepts the installed station.toml before replacing the live symlink.
 config=/etc/laser-station/station.toml
@@ -78,6 +78,9 @@ systemctl restart laser-station.service
 if systemctl is-enabled --quiet laser-web.service 2>/dev/null; then
     systemctl restart laser-web.service || echo "The web page service could not be restarted; the release is installed all the same." >&2
 fi
+if systemctl is-enabled --quiet laser-netsetup.service 2>/dev/null; then
+    systemctl restart laser-netsetup.service || echo "The Wi-Fi setup service could not be restarted; the release is installed all the same." >&2
+fi
 
 # Keep the three newest releases, so there is something to go back to.
 ls -1dt /opt/laser-station/releases/*/ 2>/dev/null | tail -n +4 | xargs -r rm -rf
@@ -102,5 +105,11 @@ fi
 # own, 1.7.2, imports but is too old. bootstrap.sh installs it (requirements-pi.txt).
 if systemctl is-enabled --quiet laser-web.service 2>/dev/null && ! PYTHONDONTWRITEBYTECODE=1 python3 -c 'import re, sys, svgelements; sys.exit(tuple(int(n) for n in re.findall(r"\d+", svgelements.SVGELEMENTS_VERSION)[:3]) < (1, 9, 6))' 2>/dev/null; then
     echo "WARNING: svgelements 1.9.6 or later is not installed, so the web page cannot convert uploads. deploy.ps1 -Bootstrap installs it (deploy/README.md)." >&2
+fi
+if systemctl is-enabled --quiet laser-netsetup.service 2>/dev/null && systemctl is-active --quiet laser-netsetup.service; then
+    echo "The Wi-Fi setup service is running."
+elif systemctl is-enabled --quiet laser-netsetup.service 2>/dev/null; then
+    echo "The Wi-Fi setup service is NOT running; the release is installed all the same. Its last lines:" >&2
+    journalctl -u laser-netsetup.service -n 15 --no-pager >&2 || true
 fi
 laserctl status || true

@@ -16,11 +16,14 @@ from pathlib import Path
 import pytest
 
 import laserstation
+from laserstation.netsetup.config import load_netsetup_config
 from laserstation.web.settings import load_web_config
 
 ROOT = Path(laserstation.__file__).resolve().parents[3]
 DEPLOY = ROOT / "deploy"
 EXAMPLE = ROOT / "station" / "config" / "web.example.toml"
+NETSETUP_EXAMPLE = ROOT / "station" / "config" / "netsetup.example.toml"
+NETSETUP_UNIT = DEPLOY / "laser-netsetup.service"
 # Not in a release (deploy.ps1 packs station/src, config, tests, pyproject.toml and deploy).
 REQUIREMENTS_DEV = ROOT / "station" / "requirements-dev.txt"
 
@@ -324,3 +327,83 @@ def test_every_python_check_in_check_sandbox_compiles() -> None:
     assert len(blocks) == 2
     for number, block in enumerate(blocks, start=1):
         compile(block, f"check-sandbox.sh block {number}", "exec")
+
+
+# laser-netsetup
+
+
+def test_netsetup_unit_orders_with_networkmanager_and_web_and_creates_runtime_dir() -> None:
+    found: dict[str, list[str]] = {}
+    for raw in NETSETUP_UNIT.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line and not line.startswith(("#", "[")):
+            key, _, value = line.partition("=")
+            found.setdefault(key, []).append(value)
+
+    assert found["After"] == ["NetworkManager.service"]
+    assert found["Wants"] == ["NetworkManager.service"]
+    assert found["Before"] == ["laser-web.service"]
+    assert found["RuntimeDirectory"] == ["laser-netsetup"]
+    assert found["RuntimeDirectoryMode"] == ["0755"]
+    assert found["ExecStart"] == [
+        "/usr/bin/python3 -m laserstation.netsetup --config /etc/laser-station/netsetup.toml"
+    ]
+    inaccessible = " ".join(found.get("InaccessiblePaths", []))
+    assert "-/var/lib/laser-station" in inaccessible
+    assert "-/dev/bus/usb" in inaccessible
+
+
+def test_bootstrap_installs_dnsmasq_netsetup_unit_and_example_config() -> None:
+    lines = commands("bootstrap.sh")
+    assert "dnsmasq-base" in lines[index_of(lines, "apt-get install ")].split()
+    assert "netsetup_unit=/etc/systemd/system/laser-netsetup.service" in lines
+    masked = index_of(
+        lines, 'if [ "$(readlink "$netsetup_unit" 2>/dev/null || true)" = /dev/null ]'
+    )
+    assert lines[masked + 1 : masked + 6] == [
+        "netsetup_unit_state=masked",
+        'elif [ -e "$netsetup_unit" ]; then',
+        "netsetup_unit_state=known",
+        "else",
+        "netsetup_unit_state=new",
+    ]
+    installed = index_of(lines, 'install -m 0644 "$here/laser-netsetup.service" ')
+    assert lines[installed] == 'install -m 0644 "$here/laser-netsetup.service" "$netsetup_unit"'
+    assert lines[installed - 1] == 'if [ "$netsetup_unit_state" != masked ]; then'
+    enabled = index_of(lines, "systemctl enable laser-netsetup.service")
+    assert lines[enabled - 1] == 'if [ "$netsetup_unit_state" = new ]; then'
+    assert installed < index_of(lines, "systemctl daemon-reload") < enabled
+
+    kept = index_of(lines, "if [ -e /etc/laser-station/netsetup.toml ]; then")
+    assert lines[kept + 1].startswith('echo " Kept the existing /etc/laser-station/netsetup.toml.')
+    assert lines[kept + 2].startswith("elif ")
+    cfg = load_netsetup_config(NETSETUP_EXAMPLE)
+    assert cfg.hotspot_ssid == "B4-Laser-Setup"
+    assert cfg.status_path.as_posix() == "/run/laser-netsetup/status.json"
+
+
+def test_install_imports_and_restarts_netsetup_when_enabled() -> None:
+    lines = commands("install.sh")
+    prefix = 'PYTHONPATH="$dest.tmp/src" PYTHONDONTWRITEBYTECODE=1 python3 -c "import '
+    imported = lines[index_of(lines, prefix)].removeprefix(prefix).rstrip('"').split(", ")
+    assert "laserstation.netsetup" in imported
+
+    web_guard = index_of(
+        lines, "if systemctl is-enabled --quiet laser-web.service 2>/dev/null; then"
+    )
+    net_guard = index_of(
+        lines, "if systemctl is-enabled --quiet laser-netsetup.service 2>/dev/null; then"
+    )
+    assert web_guard < net_guard
+    restart = lines[net_guard + 1]
+    assert restart.startswith("systemctl restart laser-netsetup.service || echo ")
+    assert restart.endswith(">&2")
+    assert lines[net_guard + 2] == "fi"
+
+    report = index_of(
+        lines,
+        "if systemctl is-enabled --quiet laser-netsetup.service 2>/dev/null "
+        "&& systemctl is-active ",
+    )
+    assert index_of(lines, "sleep 4") < report
+    assert not any(line.startswith("exit") for line in lines[report : report + 6])

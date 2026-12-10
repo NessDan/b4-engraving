@@ -21,7 +21,7 @@ apt-get update -q
 apt-get install -y -q --no-install-recommends --no-upgrade \
     python3 python3-usb python3-numpy python3-pil python3-shapely \
     python3-gpiozero python3-lgpio python3-spidev python3-pytest python3-hypothesis \
-    python3-pip raspi-utils-core
+    python3-pip raspi-utils-core dnsmasq-base
 # raspi-utils-core is pinctrl: after every stop of the station, laserstation.screenoff
 # drives the screen's backlight pin low with it, so a last picture never stays lit.
 # Pure-Python packages Debian 13 has only at older versions (svgelements, for the web page's
@@ -89,9 +89,21 @@ elif [ -e "$web_unit" ]; then
 else
     web_unit_state=new
 fi
+# The Wi-Fi setup hotspot: same rule — a new unit is enabled; disabled or masked stays off.
+netsetup_unit=/etc/systemd/system/laser-netsetup.service
+if [ "$(readlink "$netsetup_unit" 2>/dev/null || true)" = /dev/null ]; then
+    netsetup_unit_state=masked
+elif [ -e "$netsetup_unit" ]; then
+    netsetup_unit_state=known
+else
+    netsetup_unit_state=new
+fi
 install -m 0644 "$here/laser-station.service" /etc/systemd/system/laser-station.service
 if [ "$web_unit_state" != masked ]; then
     install -m 0644 "$here/laser-web.service" "$web_unit"
+fi
+if [ "$netsetup_unit_state" != masked ]; then
+    install -m 0644 "$here/laser-netsetup.service" "$netsetup_unit"
 fi
 install -m 0755 "$here/laserctl" /usr/local/bin/laserctl
 systemctl daemon-reload
@@ -99,7 +111,11 @@ systemctl enable laser-station.service >/dev/null
 if [ "$web_unit_state" = new ]; then
     systemctl enable laser-web.service >/dev/null
 fi
+if [ "$netsetup_unit_state" = new ]; then
+    systemctl enable laser-netsetup.service >/dev/null
+fi
 echo "     The web page (laser-web): $(systemctl is-enabled laser-web.service 2>/dev/null || true)."
+echo "     The Wi-Fi setup hotspot (laser-netsetup): $(systemctl is-enabled laser-netsetup.service 2>/dev/null || true)."
 
 echo "7/7  Configuration"
 example="$here/../station/config/station.example.toml"
@@ -125,7 +141,16 @@ elif [ -e "$web_example" ]; then
 else
     echo "     No example web configuration found at $web_example. The web page will not start until /etc/laser-station/web.toml exists." >&2
 fi
+netsetup_example="$here/../station/config/netsetup.example.toml"
+if [ -e /etc/laser-station/netsetup.toml ]; then
+    echo "     Kept the existing /etc/laser-station/netsetup.toml."
+elif [ -e "$netsetup_example" ]; then
+    install -m 0644 -o root -g root "$netsetup_example" /etc/laser-station/netsetup.toml
+    echo "     Installed the Wi-Fi setup configuration: /etc/laser-station/netsetup.toml."
+else
+    echo "     No example Wi-Fi setup configuration found at $netsetup_example." >&2
+fi
 
 echo
-echo "Done. Next: sudo sh deploy/install.sh   (puts the code in place and starts the station and the web page)"
-echo "The web page needs its password, set over SSH: see deploy/README.md."
+echo "Done. Next: sudo sh deploy/install.sh   (puts the code in place and starts the services)"
+echo "Set Studio Access from the browser on first visit, via the setup hotspot, or over SSH: see deploy/README.md."

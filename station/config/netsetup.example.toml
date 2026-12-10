@@ -1,0 +1,52 @@
+# Wi-Fi auto-hotspot and captive portal configuration.
+# Installed as /etc/laser-station/netsetup.toml.
+#
+# When the Pi has no Ethernet or Wi-Fi connection after boot (or after a drop),
+# laser-netsetup opens a temporary setup Wi-Fi hotspot and serves a local captive
+# portal so you can pick a Wi-Fi network and finish first-boot studio access setup
+# from a phone or laptop without SSH. Any key left out takes the default below.
+
+# Name of the setup Wi-Fi hotspot (1 to 32 UTF-8 bytes).
+hotspot_ssid = "B4-Laser-Setup"
+
+# Optional WPA2 password for the setup hotspot ("" for open, or 8 to 63 ASCII chars).
+hotspot_password = ""
+
+# IPv4 address assigned to the Pi on the setup hotspot subnet.
+portal_ip = "10.42.0.1"
+
+# Port the captive portal listens on while the setup hotspot is active.
+listen_port = 80
+
+# Wi-Fi interface managed by NetworkManager.
+wifi_interface = "wlan0"
+
+# Seconds to wait after boot before starting the setup hotspot if offline (0 to 300).
+boot_grace_s = 20.0
+
+# Seconds to wait after a Wi-Fi drop before opening the setup hotspot (0 to 600).
+disconnect_grace_s = 45.0
+
+# Seconds between connection status checks (0.5 to 60).
+poll_s = 5.0
+
+# Two-letter uppercase Wi-Fi regulatory country code (used if regdomain is unset).
+country = "US"
+
+# Local hostname for mDNS URLs ("" uses the system hostname, falling back to "laser-pi").
+hostname = ""
+
+# Live JSON snapshot read by the Mini PiTFT screen and the web studio.
+status_path = "/run/laser-netsetup/status.json"
+
+# NetworkManager dnsmasq drop-in written only while the setup hotspot is active.
+dnsmasq_conf_path = "/etc/NetworkManager/dnsmasq-shared.d/laser-captive.conf"
+
+# Web studio systemd service stopped during hotspot mode and started once online.
+web_service = "laser-web.service"
+
+# Web studio configuration file used to locate web.db for first-boot Studio Access setup.
+web_config = "/etc/laser-station/web.toml"
+
+# Unprivileged Linux user that owns web.db when applying first-boot Studio Access settings.
+web_user = "laserweb"
