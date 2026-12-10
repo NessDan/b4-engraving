@@ -1062,7 +1062,7 @@ function renderSlot() {
 
 // The hints say how a tool works until the person has used it once; then never again.
 const HINTS = {
-  text: "More holds the fonts. Bold, plain letters read best when small.",
+  text: "Bold, plain letters read best when small.",
   draw: "Draw on the work area with a finger or the mouse. Bold lines engrave best.",
   shape: "Drag to move it, a corner to size it, the knob above to turn it.",
   stamp: "Drag to move it, a corner to size it, the knob above to turn it.",
@@ -1118,6 +1118,7 @@ function renderContext(s) {
   }
   if (!s.selected || pane === "preview" || pane === "draw") showExact(false);
   if (design.sheet === "text" && pane !== "text") closeSheet(true);
+  if (pane !== "text") closeFontMenu();
   renderSlot();
   design.paneId = id;
   const sel = s.selected;
@@ -1143,40 +1144,89 @@ function capRatio(fontId) {
 const LINE_HAS =
   "Line draws single strokes, quick to engrave: capitals A to Z (small letters become capitals), digits, space and . , : - + / % # = ( )";
 
-// The Text sheet's font list: a heading per kind, then a row per family showing its name drawn
+// Draws a font family's name in its own SVG outline (from samples.json), or plain text fallback.
+function makeFontSample(id, name) {
+  const sample = fonts.samples[id];
+  if (sample && Array.isArray(sample.box) && typeof sample.d === "string") {
+    const [x, y, w, h] = sample.box;
+    const art = document.createElementNS(SVG_NS, "svg");
+    art.setAttribute("viewBox", `${x} ${y} ${Math.max(w, 1)} ${Math.max(h, 1)}`);
+    art.setAttribute("preserveAspectRatio", "xMinYMid meet");
+    art.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", sample.d);
+    if (sample.stroke) {
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", "1.4");
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+    } else {
+      path.setAttribute("fill", "currentColor");
+    }
+    art.append(path);
+    return art;
+  }
+  return el("span", { text: name });
+}
+
+function openFontMenu() {
+  const list = $("ctx-font");
+  const btn = $("ctx-font-btn");
+  if (!list || !btn) return;
+  closeSheet(true);
+  const rect = btn.getBoundingClientRect();
+  const spaceBelow = window.innerHeight - rect.bottom;
+  const spaceAbove = rect.top;
+  list.dataset.drop = spaceBelow < 260 && spaceAbove > spaceBelow ? "up" : "down";
+  list.hidden = false;
+  btn.setAttribute("aria-expanded", "true");
+  const chev = $("ctx-font-chevron");
+  if (chev) chev.className = "icon i-up";
+  const active = list.querySelector('.font-row[aria-pressed="true"]');
+  if (active) {
+    list.scrollTop = Math.max(0, active.offsetTop - list.clientHeight / 2 + active.offsetHeight / 2);
+  }
+}
+
+function closeFontMenu() {
+  const list = $("ctx-font");
+  const btn = $("ctx-font-btn");
+  if (!list || !btn || list.hidden) return;
+  list.hidden = true;
+  btn.setAttribute("aria-expanded", "false");
+  const chev = $("ctx-font-chevron");
+  if (chev) chev.className = "icon i-down";
+}
+
+function toggleFontMenu() {
+  const list = $("ctx-font");
+  if (!list) return;
+  if (list.hidden) openFontMenu();
+  else closeFontMenu();
+}
+
+// The font dropdown's list: a heading per kind, then a row per family showing its name drawn
 // in its own face (samples.json, so no font is fetched to show the list), and Single line last.
 function buildFontList() {
   const list = $("ctx-font");
   const rows = [];
   const kinds = [];
   for (const entry of fonts.list) if (!kinds.includes(entry.category)) kinds.push(entry.category);
-  const row = (id, name) => {
-    const button = el("button", { type: "button", class: "font-row", "data-family": id, "aria-pressed": "false", "aria-label": name, title: name });
-    const sample = fonts.samples[id];
-    if (sample && Array.isArray(sample.box) && typeof sample.d === "string") {
-      const [x, y, w, h] = sample.box;
-      const art = document.createElementNS(SVG_NS, "svg");
-      art.setAttribute("viewBox", `${x} ${y} ${Math.max(w, 1)} ${Math.max(h, 1)}`);
-      art.setAttribute("preserveAspectRatio", "xMinYMid meet");
-      art.setAttribute("aria-hidden", "true");
-      const path = document.createElementNS(SVG_NS, "path");
-      path.setAttribute("d", sample.d);
-      if (sample.stroke) {
-        path.setAttribute("fill", "none");
-        path.setAttribute("stroke", "currentColor");
-        path.setAttribute("stroke-width", "1.4");
-        path.setAttribute("stroke-linecap", "round");
-        path.setAttribute("stroke-linejoin", "round");
-      } else {
-        path.setAttribute("fill", "currentColor");
-      }
-      art.append(path);
-      button.append(art);
-    } else {
-      button.append(el("span", { text: name }));
-    }
-    return button;
-  };
+  const row = (id, name) =>
+    el(
+      "button",
+      {
+        type: "button",
+        role: "option",
+        class: "font-row",
+        "data-family": id,
+        "aria-pressed": "false",
+        "aria-label": name,
+        title: name,
+      },
+      makeFontSample(id, name),
+    );
   for (const kind of kinds) {
     rows.push(el("p", { class: "font-cat", text: kind, "aria-hidden": "true" }));
     for (const entry of fonts.list.filter((e) => e.category === kind)) rows.push(row(entry.id, entry.name));
@@ -1185,24 +1235,8 @@ function buildFontList() {
   rows.push(row("line", "Single line"));
   list.replaceChildren(...rows);
 
-  const select = $("ctx-font-select");
-  if (select) {
-    const groups = kinds.map((kind) => {
-      const group = el("optgroup", { label: kind });
-      for (const entry of fonts.list.filter((e) => e.category === kind)) {
-        group.append(el("option", { value: entry.id, text: entry.name }));
-      }
-      return group;
-    });
-    const strokeGroup = el("optgroup", { label: "Single stroke" });
-    strokeGroup.append(el("option", { value: "line", text: "Single line (capitals)" }));
-    groups.push(strokeGroup);
-    select.replaceChildren(...groups);
-    const sel = design.editor && design.editor.selected();
-    if (sel && sel.type === "text") {
-      select.value = sel.font === "line" ? "line" : String(sel.font).replace(/-bold$/, "");
-    }
-  }
+  const sel = design.editor && design.editor.selected();
+  if (sel && sel.type === "text") fillFontList(sel.font);
 }
 
 function fillFontList(font) {
@@ -1210,19 +1244,17 @@ function fillFontList(font) {
   for (const button of $("ctx-font").querySelectorAll("button[data-family]")) {
     button.setAttribute("aria-pressed", String(button.dataset.family === family));
   }
-  const select = $("ctx-font-select");
-  if (select && select.value !== family) select.value = family;
   const entry = fonts.list.find((e) => e.id === family);
+  const displayName = family === "line" ? "Single line" : (entry && entry.name) || family;
+  const current = $("ctx-font-current");
+  if (current) current.replaceChildren(makeFontSample(family, displayName));
+  const btn = $("ctx-font-btn");
+  if (btn) btn.setAttribute("aria-label", `Font: ${displayName}`);
   const canBold = Boolean(entry && entry.bold);
   const isBold = /-bold$/.test(font);
   const bold = $("font-bold");
   bold.disabled = !canBold;
   bold.setAttribute("aria-pressed", String(isBold));
-  const inlineBold = $("ctx-font-bold");
-  if (inlineBold) {
-    inlineBold.disabled = !canBold;
-    inlineBold.setAttribute("aria-pressed", String(isBold));
-  }
 }
 
 // Puts the selected text in another face, fetching it first; the text keeps its face meanwhile.
@@ -1440,6 +1472,7 @@ function bindContext() {
     fitTextField();
   });
   $("ctx-text").addEventListener("focus", () => setTimeout(() => keepInView($("ctx-text")), 320));
+  $("ctx-font-btn").addEventListener("click", toggleFontMenu);
   $("ctx-font").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-family]");
     const sel = editor().selected();
@@ -1449,27 +1482,25 @@ function bindContext() {
     // the Bold toggle carries over to a family that has a bold face
     const bold = /-bold$/.test(sel.font) && entry && entry.bold;
     chooseFont(family === "line" ? "line" : bold ? `${family}-bold` : family, button);
+    closeFontMenu();
   });
-  const toggleBold = (control) => {
+  document.addEventListener("pointerdown", (event) => {
+    const picker = $("ctx-font-picker");
+    if (picker && !$("ctx-font").hidden && !picker.contains(event.target)) closeFontMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && $("ctx-font") && !$("ctx-font").hidden) {
+      closeFontMenu();
+      $("ctx-font-btn").focus({ preventScroll: true });
+      event.stopPropagation();
+    }
+  });
+  $("font-bold").addEventListener("click", () => {
     const sel = editor().selected();
     if (!sel || sel.type !== "text" || sel.font === "line") return;
     const family = sel.font.replace(/-bold$/, "");
-    chooseFont(/-bold$/.test(sel.font) ? family : `${family}-bold`, control);
-  };
-  $("font-bold").addEventListener("click", () => toggleBold($("font-bold")));
-  const inlineBoldBtn = $("ctx-font-bold");
-  if (inlineBoldBtn) inlineBoldBtn.addEventListener("click", () => toggleBold(inlineBoldBtn));
-  const fontSelect = $("ctx-font-select");
-  if (fontSelect) {
-    fontSelect.addEventListener("change", () => {
-      const sel = editor().selected();
-      if (!sel || sel.type !== "text") return;
-      const family = fontSelect.value;
-      const entry = fonts.list.find((e) => e.id === family);
-      const bold = /-bold$/.test(sel.font) && entry && entry.bold;
-      chooseFont(family === "line" ? "line" : bold ? `${family}-bold` : family, fontSelect);
-    });
-  }
+    chooseFont(/-bold$/.test(sel.font) ? family : `${family}-bold`, $("font-bold"));
+  });
   $("ctx-fill").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-filled]");
     if (button) editor().update({ filled: button.dataset.filled === "true" });
@@ -1911,6 +1942,7 @@ function toggleSheet(name, button) {
 
 function openSheet(name, button) {
   closeSheet(true);
+  closeFontMenu();
   if (design.editor) design.editor.setTool("select");
   const sheet = $(`sheet-${name}`);
   design.sheet = name;

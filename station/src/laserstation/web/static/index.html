@@ -114,8 +114,14 @@
               </div>
             </div>
             <div class="ctx-font-bar" data-for="text">
-              <select id="ctx-font-select" class="ctx-font-select" aria-label="Font"></select>
-              <button type="button" id="ctx-font-bold" class="small ctx-bold-btn" aria-pressed="false" title="Bold, where the font has it"><span class="aa-inline" aria-hidden="true">B</span><span>Bold</span></button>
+              <div id="ctx-font-picker" class="ctx-font-picker">
+                <button type="button" id="ctx-font-btn" class="ctx-font-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="ctx-font" aria-label="Font">
+                  <span id="ctx-font-current" class="ctx-font-current">Font</span>
+                  <span id="ctx-font-chevron" class="icon i-down" aria-hidden="true"></span>
+                </button>
+                <div id="ctx-font" class="font-list font-dropdown" role="listbox" aria-label="Fonts" hidden></div>
+              </div>
+              <button type="button" id="font-bold" class="small ctx-bold-btn" aria-pressed="false" title="Bold, where the font has it"><span class="aa-inline" aria-hidden="true">B</span><span>Bold</span></button>
             </div>
             <div class="ctx-top" data-for="shape">
               <div class="seg" id="ctx-fill" role="group" aria-label="Fill">
@@ -139,7 +145,7 @@
             <div class="ctx-bar">
               <div class="ctx-strip">
                 <div class="ctx-actions ctx-more" data-for="text">
-                  <button type="button" id="ctx-more" aria-expanded="false" aria-controls="sheet-text" aria-label="Curve, spacing, alignment, and font samples" title="Curve, spacing, alignment, font samples"><span id="ctx-more-aa" class="aa aa-bold" aria-hidden="true">Aa</span><span class="lbl">Curve &amp; more</span></button>
+                  <button type="button" id="ctx-more" aria-expanded="false" aria-controls="sheet-text" aria-label="Curve, spacing, and alignment" title="Curve, spacing, and alignment"><span id="ctx-more-aa" class="aa aa-bold" aria-hidden="true">Aa</span><span class="lbl">Curve &amp; spacing</span></button>
                 </div>
                 <label class="slider pen-slider" data-for="draw">
                   <span class="slider-name">Pen</span>
@@ -217,17 +223,12 @@
             </div>
           </div>
 
-          <div id="sheet-text" class="sheet sheet-light" role="dialog" aria-label="Text" hidden>
+          <div id="sheet-text" class="sheet sheet-light" role="dialog" aria-label="Curve and spacing" hidden>
             <div class="sheet-head">
-              <h3>Text</h3>
+              <h3>Curve &amp; spacing</h3>
               <button type="button" class="icon-only quiet" data-close aria-label="Close" title="Close"><span class="icon i-x" aria-hidden="true"></span></button>
             </div>
             <div class="text-options">
-              <div class="font-head">
-                <span class="slider-name" id="font-title">Font</span>
-                <button type="button" id="font-bold" class="small" aria-pressed="false" title="Bold, where the font has it"><span class="aa aa-bold" aria-hidden="true">B</span><span>Bold</span></button>
-              </div>
-              <div id="ctx-font" class="font-list" role="group" aria-labelledby="font-title"></div>
               <div class="option-row">
                 <label class="slider">
                   <span class="slider-name">Curve</span>

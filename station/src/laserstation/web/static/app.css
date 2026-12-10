@@ -1247,21 +1247,56 @@ label select {
   min-width: 0;
 }
 
-.ctx-font-select {
+.ctx-font-picker {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 38px;
-  padding: 6px 10px;
+}
+
+.ctx-font-btn {
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 10px 4px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
   border-radius: var(--r-input);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  font: 500 0.88rem var(--sans);
+  text-align: left;
+}
+
+.ctx-font-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.ctx-font-current {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.ctx-font-current svg {
+  display: block;
+  width: 100%;
+  height: 21px;
+  overflow: visible;
+}
+
+.ctx-font-btn .icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--muted);
 }
 
 .ctx-bold-btn {
   flex: none;
-  min-height: 38px;
+  min-height: 40px;
   gap: 5px;
 }
 
@@ -2108,31 +2143,32 @@ html.short .face {
   gap: var(--s2);
 }
 
-/* The font picker: the families by kind, each name drawn in its own face from samples.json. */
-.font-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2);
-}
-
-#font-bold[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--tint-accent);
-}
-
+/* The font picker: custom select box dropdown with each family drawn in its own face from samples.json. */
 .font-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
-  max-height: 34vh;
+  max-height: min(320px, 48vh);
   overflow-y: auto;
-  margin-bottom: var(--s2);
   padding: var(--s1);
   border: 1px solid var(--line);
   border-radius: var(--r-input);
-  background: var(--sunken);
+  background: var(--surface);
   overscroll-behavior: contain;
+}
+
+.font-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 45;
+  box-shadow: var(--shadow);
+}
+
+.font-dropdown[data-drop="up"] {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 
 .font-cat {
