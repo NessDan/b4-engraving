@@ -210,6 +210,29 @@ def test_custom_presets_crud_and_queueing_without_station_toml_entry(tmp_path: P
     assert spool_job.passes is not None
     assert spool_job.passes[0]["power_pct"] == 70.0
 
+    # Non-metal visual swatch tones are accepted alongside metal tones
+    for tone in ("brown", "tan", "slate", "white"):
+        saved = app.save_preset(
+            {
+                "display_name": f"Sample {tone}",
+                "surface": tone,
+                "note": "Visual swatch check",
+                "passes": [
+                    {
+                        "name": "fill",
+                        "kind": "hatch",
+                        "power_pct": 25.0,
+                        "speed_mm_s": 1400.0,
+                        "frequency_khz": 40.0,
+                        "line_spacing_mm": 0.06,
+                        "angle_deg": 45.0,
+                        "bidirectional": True,
+                    }
+                ],
+            }
+        )
+        assert saved["preset"]["surface"] == tone
+
     # Update & delete
     updated = app.update_preset(
         preset["id"],

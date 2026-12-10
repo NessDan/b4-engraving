@@ -5,21 +5,58 @@
 window.LaserControls = (() => {
   const HIGH_DOSE_WARN = 1.5;
   const SURFACES = [
-    ["gold", "Gold anodized"],
-    ["black", "Black anodized"],
-    ["silver", "Silver anodized"],
-    ["aluminium", "Bare aluminum"],
-    ["steel", "Stainless steel"],
-    ["brass", "Brass"],
-    ["copper", "Copper"],
-    ["titanium", "Titanium"],
-    ["red", "Red anodized"],
-    ["blue", "Blue anodized"],
-    ["green", "Green anodized"],
-    ["purple", "Purple anodized"],
-    ["pink", "Pink anodized"],
-    ["orange", "Orange anodized"],
+    ["black", "Black / charcoal (light mark)"],
+    ["brown", "Brown leather / walnut (dark mark)"],
+    ["tan", "Tan leather / wood (dark mark)"],
+    ["slate", "Dark slate / stone (light mark)"],
+    ["white", "White / cream (dark mark)"],
+    ["gold", "Gold tone (light mark)"],
+    ["silver", "Silver / grey (light mark)"],
+    ["aluminium", "Light silver (light mark)"],
+    ["steel", "Brushed steel grey (dark mark)"],
+    ["brass", "Warm brass tone (dark mark)"],
+    ["copper", "Copper / terracotta (dark mark)"],
+    ["titanium", "Titanium grey (dark mark)"],
+    ["red", "Red (light mark)"],
+    ["blue", "Blue (light mark)"],
+    ["green", "Green (light mark)"],
+    ["purple", "Purple (light mark)"],
+    ["pink", "Pink (light mark)"],
+    ["orange", "Orange (light mark)"],
   ];
+  const SURFACE_HINTS = {
+    black: "black",
+    charcoal: "black",
+    brown: "brown",
+    leather: "brown",
+    leatherette: "brown",
+    walnut: "brown",
+    tan: "tan",
+    wood: "tan",
+    cork: "tan",
+    kraft: "tan",
+    slate: "slate",
+    stone: "slate",
+    white: "white",
+    cream: "white",
+    gold: "gold",
+    silver: "silver",
+    grey: "silver",
+    gray: "silver",
+    aluminium: "aluminium",
+    aluminum: "aluminium",
+    stainless: "steel",
+    steel: "steel",
+    brass: "brass",
+    copper: "copper",
+    titanium: "titanium",
+    red: "red",
+    blue: "blue",
+    green: "green",
+    purple: "purple",
+    pink: "pink",
+    orange: "orange",
+  };
   const QUICK_ANGLES = [0, 45, 90, 135];
 
   let hooks = {
@@ -55,6 +92,7 @@ window.LaserControls = (() => {
   let dialogBuiltinName = null;
   let dialogPasses = [];
   let dialogOpener = null;
+  let surfaceTouched = false;
   let openTipName = "";
   const SUGGESTED_TIP = "Starting estimate — run a quick Test Grid on your own material to dial it in.";
 
@@ -736,6 +774,23 @@ window.LaserControls = (() => {
     if (saveBtn) saveBtn.disabled = Boolean(stats.error);
   }
 
+  function updateSurfaceSwatch() {
+    const sel = $("preset-surface");
+    const swatch = $("preset-surface-swatch");
+    if (!sel || !swatch) return;
+    hooks.paintPart(swatch, hooks.paletteFor(sel.value, ""));
+  }
+
+  function guessSurfaceFromName(text) {
+    const words = String(text || "")
+      .toLowerCase()
+      .split(/[^a-z]+/);
+    for (const word of words) {
+      if (Object.prototype.hasOwnProperty.call(SURFACE_HINTS, word)) return SURFACE_HINTS[word];
+    }
+    return null;
+  }
+
   function openPresetDialog(opts) {
     const dlg = $("preset-dialog");
     if (!dlg) return;
@@ -743,6 +798,7 @@ window.LaserControls = (() => {
     dialogPresetId = opts.id || null;
     dialogBuiltinName = opts.name || null;
     dialogOpener = opts.opener || null;
+    surfaceTouched = dialogMode !== "new";
     dialogPasses = rowsFromBackendPasses(opts.passes && opts.passes.length ? opts.passes : expandRows(passRows));
 
     $("preset-dialog-title").textContent =
@@ -761,6 +817,7 @@ window.LaserControls = (() => {
       sel.replaceChildren(...SURFACES.map(([val, lbl]) => el("option", { value: val, text: lbl })));
     }
     if (sel) sel.value = SURFACES.some(([v]) => v === opts.surface) ? opts.surface : "aluminium";
+    updateSurfaceSwatch();
     renderDialogPasses(true);
     if (!dlg.open) dlg.showModal();
     $("preset-name").focus();
@@ -961,6 +1018,25 @@ window.LaserControls = (() => {
         const nextKind = dialogPasses.length === 1 && dialogPasses[0].kind === "hatch" ? "contour" : "hatch";
         dialogPasses.push(defaultPass(nextKind, dialogPasses.length + 1));
         renderDialogPasses(true);
+      });
+    }
+    const dlgSurface = $("preset-surface");
+    if (dlgSurface) {
+      dlgSurface.addEventListener("change", () => {
+        surfaceTouched = true;
+        updateSurfaceSwatch();
+      });
+    }
+    const dlgName = $("preset-name");
+    if (dlgName) {
+      dlgName.addEventListener("input", () => {
+        if (dialogMode !== "new" || surfaceTouched) return;
+        const guessed = guessSurfaceFromName(dlgName.value);
+        const sel = $("preset-surface");
+        if (guessed && sel && sel.value !== guessed) {
+          sel.value = guessed;
+          updateSurfaceSwatch();
+        }
       });
     }
     const dlgSave = $("preset-save");

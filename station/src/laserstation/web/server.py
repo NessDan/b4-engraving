@@ -126,6 +126,10 @@ _SURFACES = frozenset(
     {
         "gold",
         "black",
+        "brown",
+        "tan",
+        "slate",
+        "white",
         "silver",
         "red",
         "blue",

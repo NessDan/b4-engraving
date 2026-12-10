@@ -532,9 +532,16 @@
   </div>
   <div class="preset-form">
     <div class="lp-grid two">
-      <label class="lp-field"><span>Preset name</span><input id="preset-name" type="text" maxlength="60" autocomplete="off" placeholder="e.g. Stainless Dark Mark"></label>
-      <label class="lp-field"><span>Surface preview</span><select id="preset-surface"></select></label>
+      <label class="lp-field" for="preset-name"><span>Preset name</span><input id="preset-name" type="text" maxlength="60" autocomplete="off" placeholder="e.g. Brown Leather, Slate, Dark Steel"></label>
+      <div class="lp-field">
+        <label class="lp-label" for="preset-surface">Canvas color (visual only)</label>
+        <div class="surface-picker-row">
+          <span id="preset-surface-swatch" class="swatch swatch-sample" aria-hidden="true">Aa</span>
+          <select id="preset-surface"></select>
+        </div>
+      </div>
     </div>
+    <p class="preset-visual-hint">Sets the 2D editor background and light/dark mark preview only — zero effect on laser power or speed.</p>
     <label class="lp-field"><span>Notes (lens, focus, finish)</span><input id="preset-note" type="text" maxlength="200" autocomplete="off" placeholder="Optional note"></label>
     <label class="preset-check">
       <input id="preset-calibrated" type="checkbox">
