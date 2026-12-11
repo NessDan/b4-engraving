@@ -204,13 +204,14 @@ def test_custom_presets_crud_and_queueing_without_station_toml_entry(tmp_path: P
     assert checked["estimate_s"] > 0
 
     app.queue({"sha256": checked["sha256"], "material": "brushed-titanium", "label": "TI"})
+    assert app.status()["jobs"][0]["material_surface"] == "titanium"
     ((spool_job, _, _),) = spool.take_jobs()
     assert spool_job is not None
     assert spool_job.material == "brushed-titanium"
     assert spool_job.passes is not None
     assert spool_job.passes[0]["power_pct"] == 70.0
 
-    # Non-metal visual swatch tones are accepted alongside metal tones
+    # Non-metal visual swatch tones are accepted alongside metal tones and propagate to job cards
     for tone in ("brown", "tan", "slate", "white"):
         saved = app.save_preset(
             {
@@ -232,6 +233,26 @@ def test_custom_presets_crud_and_queueing_without_station_toml_entry(tmp_path: P
             }
         )
         assert saved["preset"]["surface"] == tone
+    brown_check = app.check_design(
+        {
+            "svg": DESIGN_SVG,
+            "name": "cover.svg",
+            "colours": ["#000000"],
+            "material": "sample-brown",
+        }
+    )
+    assert brown_check["refusal"] is None
+    app.queue(
+        {
+            "sha256": brown_check["sha256"],
+            "material": "sample-brown",
+            "label": "Cover",
+            "replace_waiting": True,
+        }
+    )
+    brown_jobs = [j for j in app.status()["jobs"] if j["material"] == "sample-brown"]
+    assert brown_jobs
+    assert brown_jobs[0]["material_surface"] == "brown"
 
     # Update & delete
     updated = app.update_preset(

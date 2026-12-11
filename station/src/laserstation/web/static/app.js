@@ -101,6 +101,7 @@ const LaserPalette = (() => {
     brown: "brown",
     leather: "brown",
     leatherette: "brown",
+    leathersoft: "brown",
     walnut: "brown",
     tan: "tan",
     wood: "tan",
@@ -657,7 +658,12 @@ function renderJobs(jobs) {
       node.className = had.node.className.replace(/\bfresh\b/, "").trim();
       node.classList.add("job");
       const oldPart = had.node.querySelector(".part");
-      if (had.artwork === job.artwork && had.material === job.material && oldPart) {
+      if (
+        had.artwork === job.artwork &&
+        had.material === job.material &&
+        had.surface === (job.material_surface || "") &&
+        oldPart
+      ) {
         node.querySelector(".part").replaceWith(oldPart); // the artwork is not fetched again
       }
     } else {
@@ -665,7 +671,13 @@ function renderJobs(jobs) {
       // once it has risen it is settled: moving it later must not play the rise again
       setTimeout(() => node.classList.remove("fresh"), 400);
     }
-    cards.set(id, { json, node, artwork: job.artwork, material: job.material });
+    cards.set(id, {
+      json,
+      node,
+      artwork: job.artwork,
+      material: job.material,
+      surface: job.material_surface || "",
+    });
     return node;
   };
   // a card rebuilt under the keyboard gives the focus to the same button of the new card
@@ -731,7 +743,11 @@ function jobItem(job) {
     );
   }
   const part = el("div", { class: "part" }, el("img", { src: job.artwork, alt: "", loading: "lazy" }));
-  paintPart(part, LaserPalette.forMaterial(job.material, job.material_name));
+  const mat = state.materials.find((m) => m.name === job.material);
+  paintPart(
+    part,
+    LaserPalette.forMaterial(job.material_surface || (mat && mat.surface) || job.material, job.material_name),
+  );
   return el(
     "li",
     { class: "job", "data-stage": job.stage, "data-tone": tone, "data-job-id": job.job_id, "data-attempt": String(job.attempt) },

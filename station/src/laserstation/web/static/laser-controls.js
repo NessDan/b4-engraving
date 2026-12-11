@@ -30,6 +30,7 @@ window.LaserControls = (() => {
     brown: "brown",
     leather: "brown",
     leatherette: "brown",
+    leathersoft: "brown",
     walnut: "brown",
     tan: "tan",
     wood: "tan",

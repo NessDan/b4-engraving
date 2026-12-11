@@ -1919,12 +1919,18 @@ def _job_json(
         if material is not None
         else job.material
     )
+    material_surface = (
+        preset.surface
+        if preset is not None and preset.surface
+        else (job.material if job.material in _SURFACES else None)
+    )
     return {
         "job_id": job.job_id,
         "attempt": job.attempt,
         "label": job.label,
         "material": job.material,
         "material_name": material_name,
+        "material_surface": material_surface,
         "created_at": job.created_at,
         "estimate_s": job.estimate_s,
         "upload_name": job.upload_name,
