@@ -1294,7 +1294,15 @@ class SafeLink:
         self._samples.clear()
         return samples
 
-    def prepare(self, mark: Any, preview: Any, plan: CompiledPlan, limits: MarkLimits) -> None:
+    def prepare(
+        self,
+        mark: Any,
+        preview: Any,
+        plan: CompiledPlan,
+        limits: MarkLimits,
+        *,
+        on_progress: Callable[[], None] | None = None,
+    ) -> None:
         """Verify the two jobs and remember them. The slow step, done long before the pedal.
 
         On any failure ``PlanError`` is raised and nothing is remembered, including what
@@ -1314,6 +1322,8 @@ class SafeLink:
         lead_in = verify.verify_preview_list(held_preview, 0, _HOME, field, settings, plan=plan)
         (on_outline,) = lead_in.list_ends
         loop = verify.verify_preview_list(held_preview, 1, on_outline, field, settings, plan=plan)
+        if on_progress is not None:
+            on_progress()
         # The two packets of a stream, if the job holds them: the whole job once more, which
         # checks them from the centre and from where the stream lead-in ends, and that this
         # is where the loop list begins.
@@ -1322,7 +1332,9 @@ class SafeLink:
             stream = _stream_plan(
                 held_preview, verify.verify_preview(held_preview, field, settings, plan)
             )
-        mark_report = verify.verify_mark(held_mark, plan, self._field, self._settings, limits)
+        mark_report = verify.verify_mark(
+            held_mark, plan, self._field, self._settings, limits, on_chunk=on_progress
+        )
         _check_opens_first(mark_report)
         self._prepared = _Prepared(
             stream=stream,

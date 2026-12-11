@@ -74,7 +74,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from itertools import chain
@@ -1625,6 +1625,8 @@ def verify_mark(
     field: FieldCalibration,
     settings: ControllerSettings,
     limits: MarkLimits,
+    *,
+    on_chunk: Callable[[], None] | None = None,
 ) -> VerifyReport:
     """Check the bytes of a mark job against the plan. Raises ``PlanError`` at the first fault.
 
@@ -1661,6 +1663,8 @@ def verify_mark(
 
     tally = _Tally()
     for chunk, chunk_packets in enumerate(packets_by_chunk):
+        if on_chunk is not None:
+            on_chunk()
         seconds = _walk_mark_chunk(chunk, _commands(chunk, chunk_packets), rules, lines, tally)
         if chunk == 0 and tally.lead_in_seconds is None:
             tally.lead_in_seconds = seconds  # the first chunk marks nothing

@@ -2069,3 +2069,75 @@ def test_reset_link_reconnects_fresh_when_idle_and_ignores_engraving() -> None:
     assert eng_rig.last("detached") is None
     assert eng_rig.last("done") is not None
     assert len(eng_rig.links) == links_before
+
+
+def test_multi_second_prepare_keeps_watchdog_heartbeat_alive_and_starts_preview() -> None:
+    """A large job whose SafeLink.prepare() takes >5 s on a Pi must refresh the loop's
+    heartbeat via on_progress so the 5 s watchdog never kills stationd, and request_stop()
+    mid-prepare must abort promptly without arming."""
+    rig = Rig(gate=GateConfig(warmup_s=3.0, auto_arm=True, auto_preview=True, max_tick_gap_s=0.5))
+    rig.run(6.0)
+    rig.switch_on()
+    rig.run_until("attached", 2.0)
+    link = rig.links[-1]
+    real_prepare = link.prepare
+    max_heartbeat_age = 0.0
+    progress_calls = 0
+
+    def slow_chunks_prepare(*args: object, **kwargs: object) -> None:
+        nonlocal max_heartbeat_age, progress_calls
+        cb = kwargs.get("on_progress")
+        assert callable(cb)
+
+        def wrapped_cb() -> None:
+            nonlocal max_heartbeat_age, progress_calls
+            progress_calls += 1
+            rig.clock.sleep(3.2)  # 2+ calls = >6.4 s (> 5 s watchdog)
+            cb()
+            hb = rig.loop.snapshot.heartbeat
+            assert hb is not None
+            max_heartbeat_age = max(max_heartbeat_age, rig.clock.now() - hb)
+
+        kwargs["on_progress"] = wrapped_cb
+        real_prepare(*args, **kwargs)  # type: ignore[arg-type]
+
+    link.prepare = slow_chunks_prepare  # type: ignore[method-assign]
+    started = rig.clock.now()
+    rig.loop.offer(rig.armed, "local")  # type: ignore[arg-type]
+    rig.loop.step()
+    rig.collect()
+
+    assert progress_calls >= 2
+    assert rig.clock.now() - started > 5.0
+    assert max_heartbeat_age < 1.0
+    assert rig.loop.snapshot.heartbeat is not None
+    assert rig.clock.now() - rig.loop.snapshot.heartbeat < 1.0
+    assert rig.gate_state is GateState.PREVIEW
+    assert rig.last("preview_on") is not None
+    assert rig.last("preview_off") is None
+
+    # Aborting via request_stop() mid-prepare leaves the gate unarmed without raising.
+    rig2 = Rig(gate=GateConfig(warmup_s=3.0, auto_arm=True, auto_preview=True))
+    rig2.run(6.0)
+    rig2.switch_on()
+    rig2.run_until("attached", 2.0)
+    link2 = rig2.links[-1]
+    real_prepare2 = link2.prepare
+
+    def aborting_prepare(*args: object, **kwargs: object) -> None:
+        cb = kwargs.get("on_progress")
+        assert callable(cb)
+
+        def abort_cb() -> None:
+            rig2.loop.request_stop()
+            cb()
+
+        kwargs["on_progress"] = abort_cb
+        real_prepare2(*args, **kwargs)  # type: ignore[arg-type]
+
+    link2.prepare = aborting_prepare  # type: ignore[method-assign]
+    rig2.loop.offer(rig2.armed, "local")  # type: ignore[arg-type]
+    rig2.loop.step()
+    rig2.collect()
+    assert rig2.gate_state is GateState.IDLE
+    assert rig2.last("preview_on") is None

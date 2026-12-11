@@ -357,6 +357,10 @@ class _ActionFailed(Exception):
         self.cause = cause
 
 
+class _PrepareAborted(Exception):
+    """``request_stop`` was set while ``SafeLink.prepare`` was verifying chunks."""
+
+
 # ---------------------------------------------------------------------- the loop
 
 
@@ -524,7 +528,7 @@ class LaserLoop:
             self._link_failed(failed.cause)
         except Exception as error:
             self._link_failed(error)
-        self._publish(now)
+        self._publish(self._turn_at)
         took = self._clock() - now
         if took > SLOW_STEP_S:
             _LOG.warning("One turn of the laser loop took %.0f ms.", took * 1000)
@@ -793,17 +797,38 @@ class LaserLoop:
         if link is None or why is not None:
             self._report(OFFER_NOT_POSSIBLE, why or "", job_digest=armed.digest)
             return
+        last_beat = self._clock()
+
+        def keep_alive() -> None:
+            nonlocal last_beat
+            if self._stop_asked.is_set():
+                raise _PrepareAborted
+            at = self._clock()
+            if at - last_beat >= 0.05:
+                last_beat = at
+                self._turn_at = at
+                self._publish(at)
+
         try:
             prepared = armed.prepared
-            link.prepare(prepared.mark, prepared.preview, prepared.plan, armed.limits)
+            link.prepare(
+                prepared.mark,
+                prepared.preview,
+                prepared.plan,
+                armed.limits,
+                on_progress=keep_alive,
+            )
+        except _PrepareAborted:
+            return
         except PlanError as error:
             sentence = _sentence(error, "The job's bytes were refused.")
             _LOG.error("The laser link refused a job's bytes: %s", sentence)
             self._report(OFFER_FAILED, sentence, job_digest=armed.digest)
             return
-        # link.prepare() verifies every compiled byte in pure Python and can take >500 ms on a
-        # Pi. Refresh the gate's tick clock while still in IDLE/SPENT so entering PREVIEW via
-        # auto_preview does not trip the stall guard on the very next turn.
+        # link.prepare() verifies every compiled byte in pure Python and can take multiple seconds
+        # on a Pi for large jobs. Refresh the turn heartbeat and gate tick clock while still in
+        # IDLE/SPENT so neither the watchdog nor the auto-preview stall guard trips.
+        self._turn_at = self._clock()
         self._tick()
         self._armed = armed
         self._feed(Offer(self._clock(), armed.digest, origin))
