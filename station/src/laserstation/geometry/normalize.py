@@ -17,13 +17,15 @@ What gets engraved is what a browser shows in an engrave colour:
   the engraving too (white keycaps on a black keyboard, for example), and counted again
   as "covers engraving".
 - Content that overflows a nested ``<svg>`` viewport is clipped, as the browser clips it.
+- Explicit ``<clipPath>`` references (``clip-path="url(#id)"``, honoring ``clip-rule`` and
+  ``clipPathUnits``) clip engraved and covering paint to the clip path's filled silhouette.
 - Hidden content (``display: none``, ``visibility: hidden``, opacity 0) is skipped and
   counted.
 - Engraved parts narrower than ``THIN_PART_MM`` (0.002 mm) are dropped and counted: a
   browser does not show them, and the laser would burn each one a beam wide.
 
 Anything that cannot be turned into one tone is refused with ArtworkError rather than
-guessed: text, images, clip paths, masks, filters, gradients, patterns, markers, paint
+guessed: text, images, masks, filters, gradients, patterns, markers, paint
 that is partly transparent in an engrave colour, and CSS this module does not understand.
 An unknown colour is refused, never taken for black.
 
@@ -226,7 +228,12 @@ def _drop_thin_parts(item: _Item, tolerance: float) -> bool:
     area = item.geometry(tolerance)
     half = THIN_PART_MM / 2.0
     mitred = {"join_style": "mitre", "mitre_limit": _THIN_PART_MITRE_LIMIT}
-    opened = shapely.buffer(shapely.buffer(area, -half, **mitred), half, **mitred)
+    eroded = shapely.buffer(area, -half, **mitred)
+    if not shapely.is_valid(eroded):
+        eroded = _polygonal(shapely.make_valid(eroded))
+    opened = shapely.buffer(eroded, half, **mitred)
+    if not shapely.is_valid(opened):
+        opened = _polygonal(shapely.make_valid(opened))
     kept = shapely.intersection(opened, area)
     if area.area - kept.area <= _SLIVER_MM2:
         return False
@@ -276,6 +283,7 @@ _REFUSED = frozenset(
 
 _SHAPES = frozenset({"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"})
 _CONTAINERS = frozenset({"g", "a"})
+_CLIP_URL = re.compile(r"url\(\s*(['\"]?)#([^'\"\)\s]+)\1\s*\)", re.IGNORECASE)
 
 
 @dataclass
@@ -295,6 +303,8 @@ class _Context:
     depth: int
     chain: tuple[int, ...]
     """id() of every element being drawn on the way here, to catch <use> loops."""
+    clip_path: shapely.Geometry | None = None
+    """The area explicit <clipPath> references leave visible, in FACE millimetres."""
 
 
 @dataclass
@@ -339,7 +349,9 @@ class _Walker:
             opacity=_opacity(style["opacity"]),
             depth=0,
             chain=(id(root),),
+            clip_path=None,
         )
+        self._apply_clip_path("svg", context)
         self._children(root, context)
 
     def _children(self, element: ElementTree.Element, context: _Context) -> None:
@@ -377,9 +389,11 @@ class _Walker:
             opacity=parent.opacity * _opacity(style["opacity"]),
             depth=parent.depth + 1,
             chain=(*parent.chain, id(element)),
+            clip_path=parent.clip_path,
         )
         if tag in _CONTAINERS:
             context.ctm = _compose(parent.ctm, _transform(element.get("transform")))
+            self._apply_clip_path(tag, context)
             self._children(element, context)
         elif tag == "svg":
             if element.get("transform") is not None:
@@ -395,7 +409,6 @@ class _Walker:
 
     def _refuse_effects(self, tag: str, style: dict[str, str]) -> None:
         for name, what in (
-            ("clip-path", "a clip path"),
             ("mask", "a mask"),
             ("filter", "a filter"),
         ):
@@ -405,6 +418,174 @@ class _Walker:
                 )
         if style["transform"] != "none":
             raise ArtworkError(f"A <{tag}> element has a CSS transform, which is not accepted.")
+
+    def _apply_clip_path(
+        self, tag: str, context: _Context, local_bounds: Bounds | None = None
+    ) -> None:
+        raw = context.style["clip-path"].strip()
+        if raw.lower() == "none":
+            return
+        area = self._resolve_clip_path(raw, tag, context, local_bounds)
+        context.clip_path = (
+            area
+            if context.clip_path is None
+            else _polygonal(shapely.intersection(context.clip_path, area))
+        )
+
+    def _resolve_clip_path(
+        self,
+        raw: str,
+        tag: str,
+        context: _Context,
+        local_bounds: Bounds | None = None,
+    ) -> shapely.Geometry:
+        match = _CLIP_URL.fullmatch(raw)
+        if match is None:
+            raise ArtworkError(
+                f"A <{tag}> element uses clip-path {raw[:40]!r}, which the converter cannot turn "
+                "into outlines."
+            )
+        target_id = match.group(2)
+        clip_el = self.ids.get(target_id)
+        if clip_el is None or clip_el.tag != _SVG + "clipPath":
+            raise ArtworkError(
+                f"A <{tag}> element refers to clipPath #{target_id[:40]}, which is not a "
+                "<clipPath> in the file."
+            )
+        if id(clip_el) in context.chain:
+            raise ArtworkError("A <clipPath> refers to itself.")
+        if context.depth >= MAX_DEPTH:
+            raise ArtworkError(f"The artwork nests elements more than {MAX_DEPTH} deep.")
+
+        clip_style = _computed_style(clip_el, "clipPath", self.rules, _INITIAL_STYLE)
+        self._refuse_effects("clipPath", clip_style)
+        if clip_style["display"] == "none":
+            return shapely.Polygon()
+
+        units = clip_el.get("clipPathUnits", "userSpaceOnUse").strip()
+        if units == "userSpaceOnUse":
+            base_ctm = context.ctm
+            clip_viewport = context.viewport
+        elif units == "objectBoundingBox":
+            if local_bounds is None or not all(math.isfinite(v) for v in local_bounds):
+                raise ArtworkError(
+                    'A <clipPath> with clipPathUnits="objectBoundingBox" may be used only on a '
+                    "shape."
+                )
+            x0, y0, x1, y1 = local_bounds
+            width, height = x1 - x0, y1 - y0
+            if width <= 0.0 or height <= 0.0:
+                return shapely.Polygon()
+            base_ctm = _compose(context.ctm, (width, 0.0, 0.0, height, x0, y0))
+            clip_viewport = (1.0, 1.0)
+        else:
+            raise ArtworkError(f"A <clipPath> has unknown clipPathUnits {units[:40]!r}.")
+
+        clip_ctm = _compose(base_ctm, _transform(clip_el.get("transform")))
+        clip_ctx = _Context(
+            ctm=clip_ctm,
+            style=clip_style,
+            viewport=clip_viewport,
+            clip=None,
+            opacity=1.0,
+            depth=context.depth + 1,
+            chain=(*context.chain, id(clip_el)),
+            clip_path=None,
+        )
+        parts: list[shapely.Geometry] = []
+        for child in clip_el:
+            self._clip_walk(child, clip_ctx, parts)
+        area = _polygonal(shapely.unary_union(parts)) if parts else shapely.Polygon()
+        outer_raw = clip_style["clip-path"].strip()
+        if outer_raw.lower() != "none":
+            outer = self._resolve_clip_path(outer_raw, "clipPath", clip_ctx)
+            area = _polygonal(shapely.intersection(area, outer))
+        return area
+
+    def _clip_walk(
+        self,
+        element: ElementTree.Element,
+        parent: _Context,
+        parts: list[shapely.Geometry],
+    ) -> None:
+        if not isinstance(element.tag, str) or not element.tag.startswith(_SVG):
+            return
+        tag = element.tag[len(_SVG) :]
+        self.visited += 1
+        if self.visited > MAX_ELEMENTS:
+            raise ArtworkError(f"The artwork has more than {MAX_ELEMENTS:,} elements to draw.")
+        if parent.depth >= MAX_DEPTH:
+            raise ArtworkError(f"The artwork nests elements more than {MAX_DEPTH} deep.")
+        if tag in _NOT_RENDERED:
+            return
+        style = _computed_style(element, tag, self.rules, parent.style)
+        if style["display"] == "none":
+            return
+        if tag in _REFUSED:
+            raise ArtworkError(
+                f"The file contains a <{tag}> element; text and images must be turned into "
+                "outlines first."
+            )
+        self._refuse_effects(tag, style)
+
+        ctx = _Context(
+            ctm=_compose(parent.ctm, _transform(element.get("transform"))),
+            style=style,
+            viewport=parent.viewport,
+            clip=None,
+            opacity=1.0,
+            depth=parent.depth + 1,
+            chain=(*parent.chain, id(element)),
+            clip_path=parent.clip_path,
+        )
+        if tag == "use":
+            href = element.get("href", element.get(_XLINK_HREF))
+            if href is None:
+                return
+            if not href.startswith("#"):
+                raise ArtworkError("A <use> refers to another file, which is not accepted.")
+            target = self.ids.get(href[1:])
+            if target is None:
+                raise ArtworkError("A <use> refers to an element that is not in the file.")
+            if id(target) in ctx.chain:
+                raise ArtworkError("A <use> refers to itself or to an element that contains it.")
+            if not (isinstance(target.tag, str) and target.tag.startswith(_SVG)):
+                return
+            target_tag = target.tag[len(_SVG) :]
+            if target_tag in ("svg", "symbol"):
+                raise ArtworkError("A <use> inside a <clipPath> may refer only to shapes.")
+            self._apply_clip_path("use", ctx)
+            x = _length(element.get("x"), "x", ctx.viewport)
+            y = _length(element.get("y"), "y", ctx.viewport)
+            ctx.ctm = _compose(ctx.ctm, (1.0, 0.0, 0.0, 1.0, x, y))
+            self._clip_walk(target, ctx, parts)
+        elif tag in _CONTAINERS:
+            self._apply_clip_path(tag, ctx)
+            for child in element:
+                self._clip_walk(child, ctx, parts)
+        elif tag in _SHAPES:
+            if style["visibility"] != "visible" or tag == "line":
+                return
+            local = _local_subpaths(
+                self.svgelements,
+                element,
+                tag,
+                ctx.viewport,
+                ctm=ctx.ctm,
+                tolerance=self.tolerance,
+            )
+            if not local:
+                return
+            self._apply_clip_path(tag, ctx, local_bounds=_subpaths_bounds(local))
+            geom = _Item.from_fill(local, ctx.ctm, style["clip-rule"]).geometry(self.tolerance)
+            if ctx.clip_path is not None:
+                geom = _polygonal(shapely.intersection(geom, ctx.clip_path))
+            if not geom.is_empty:
+                parts.append(geom)
+        else:
+            raise ArtworkError(
+                f"A <clipPath> contains a <{tag}> element, which cannot be used to clip."
+            )
 
     def _viewport(
         self,
@@ -445,6 +626,7 @@ class _Walker:
         context.ctm = _compose(context.ctm, inner)
         context.viewport = inner_viewport
         context.clip = clip
+        self._apply_clip_path(tag, context)
         self._children(element, context)
 
     def _use(self, element: ElementTree.Element, context: _Context) -> None:
@@ -462,8 +644,9 @@ class _Walker:
             return
         x = _length(element.get("x"), "x", context.viewport)
         y = _length(element.get("y"), "y", context.viewport)
-        transform = _compose(_transform(element.get("transform")), (1.0, 0.0, 0.0, 1.0, x, y))
-        context.ctm = _compose(context.ctm, transform)
+        context.ctm = _compose(context.ctm, _transform(element.get("transform")))
+        self._apply_clip_path("use", context)
+        context.ctm = _compose(context.ctm, (1.0, 0.0, 0.0, 1.0, x, y))
 
         target_tag = target.tag[len(_SVG) :]
         if target_tag in ("symbol", "svg"):
@@ -485,6 +668,7 @@ class _Walker:
                 opacity=context.opacity * _opacity(style["opacity"]),
                 depth=context.depth + 1,
                 chain=(*context.chain, id(target)),
+                clip_path=context.clip_path,
             )
             if target_tag == "svg":
                 self._viewport(target, "svg", inner, size_from=sized)
@@ -515,6 +699,7 @@ class _Walker:
         )
         if not local:
             return
+        self._apply_clip_path(tag, context, local_bounds=_subpaths_bounds(local))
 
         engraved = False
         for kind in _paint_order(style["paint-order"]):
@@ -544,12 +729,16 @@ class _Walker:
                         f"A <{tag}> is drawn partly transparent in an engrave colour; the "
                         "laser marks one tone only."
                     )
+                if context.clip_path is not None:
+                    item.clip(context.clip_path, self.tolerance)
                 if context.clip is not None and item.clip(context.clip, self.tolerance):
                     self.ignored["clipped by a nested <svg> viewport"] += 1
                 self.items.append(item)
                 engraved = True
             else:
                 self.ignored[f"{kind} {colour}"] += 1
+                if context.clip_path is not None:
+                    item.clip(context.clip_path, self.tolerance)
                 if context.clip is not None:
                     item.clip(context.clip, self.tolerance)
                 if self._cover(item, alpha, tag):
@@ -739,12 +928,17 @@ class _Item:
 
     def clip(self, clip: shapely.Geometry, tolerance: float) -> bool:
         """Cut the item to the clip area. Returns True if anything was cut off."""
-        if self.curves is not None:
-            # A Bezier curve lies inside the hull of its control points, and the clip is
-            # convex, so when every control point is inside nothing can be cut.
-            points = shapely.MultiPoint([p for sub in self.curves for p in sub.points()])
-            if clip.covers(points):
-                return False
+        if clip.is_empty:
+            had_area = not self.is_empty()
+            self.replace(shapely.Polygon())
+            return had_area
+        if self.curves is not None and all(
+            # Each Bezier curve lies inside the convex hull of its control points.
+            clip.covers(shapely.MultiPoint(pts).convex_hull)
+            for sub in self.curves
+            if (pts := list(sub.points()))
+        ):
+            return False
         area = self.geometry(tolerance)
         if clip.covers(area) or shapely.difference(area, clip).area <= _CLIP_NOISE_MM2:
             return False
@@ -755,6 +949,18 @@ class _Item:
         if self.curves is not None:
             return not any(sub.segments for sub in self.curves)
         return self._area is None or self._area.is_empty or self._area.area <= _SLIVER_MM2
+
+
+def _subpaths_bounds(local: Sequence[_Subpath]) -> Bounds | None:
+    xs: list[float] = []
+    ys: list[float] = []
+    for sub in local:
+        for x, y in sub.points():
+            xs.append(x)
+            ys.append(y)
+    if not xs:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
 
 
 def _geometry_box(area: shapely.Geometry | None) -> Bounds:
@@ -1696,6 +1902,7 @@ _PROPERTIES: dict[str, tuple[str, bool]] = {
     # name: (initial value, inherited)
     "fill": ("black", True),
     "fill-rule": ("nonzero", True),
+    "clip-rule": ("nonzero", True),
     "fill-opacity": ("1", True),
     "stroke": ("none", True),
     "stroke-width": ("1", True),
@@ -1725,8 +1932,8 @@ _INITIAL_STYLE = {name: initial for name, (initial, _) in _PROPERTIES.items()}
 
 _KEYWORD_VALUED = frozenset(
     {
-        "fill", "stroke", "color", "fill-rule", "stroke-linecap", "stroke-linejoin", "visibility",
-        "paint-order", "display", "overflow", "vector-effect",
+        "fill", "stroke", "color", "fill-rule", "clip-rule", "stroke-linecap", "stroke-linejoin",
+        "visibility", "paint-order", "display", "overflow", "vector-effect",
     }
 )  # fmt: skip
 """Properties whose values are compared as lower-case keywords (colour names included)."""

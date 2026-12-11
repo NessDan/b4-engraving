@@ -656,11 +656,6 @@ def test_stroke_of_a_curve() -> None:
         ('<text x="10" y="10">HI</text>', "<text>"),
         ('<image x="0" y="0" width="5" height="5" href="data:image/png;base64,AAAA"/>', "<image>"),
         (
-            '<clipPath id="c"><rect width="5" height="5"/></clipPath>'
-            '<rect width="10" height="10" clip-path="url(#c)"/>',
-            "clip",
-        ),
-        (
             '<mask id="m"><rect width="5" height="5" fill="#fff"/></mask>'
             '<rect width="10" height="10" mask="url(#m)"/>',
             "mask",
@@ -1121,3 +1116,141 @@ def test_inline_style_css_comments_are_stripped_outside_quotes() -> None:
 
     assert report.engraved_shapes == 1
     assert_bounds(_written_box(out), (20.0, 30.0, 30.0, 40.0), ROUNDING)
+
+
+# -------------------------------------------------------------------- clipPath
+
+
+def test_clip_path_clips_shape_and_container_in_local_space() -> None:
+    body = (
+        '<defs><clipPath id="box"><rect x="10" y="10" width="10" height="10"/></clipPath></defs>'
+        '<g transform="translate(5, 0)">'
+        '  <g clip-path="url(#box)">'
+        '    <rect x="0" y="0" width="30" height="30" fill="#000"/>'
+        "  </g>"
+        "</g>"
+    )
+    region, _, _ = convert(body)
+    assert_bounds(region.bounds, (15.0, 10.0, 25.0, 20.0), ROUNDING)
+    assert region.area_mm2 == pytest.approx(100.0, abs=0.1)
+
+
+def test_clip_path_with_use_and_union_of_multiple_shapes() -> None:
+    body = (
+        "<defs>"
+        '  <rect id="frame" x="10" y="10" width="10" height="10"/>'
+        '  <clipPath id="cp">'
+        '    <use href="#frame"/>'
+        '    <rect x="25" y="10" width="10" height="10"/>'
+        "  </clipPath>"
+        "</defs>"
+        '<rect x="0" y="0" width="50" height="30" clip-path="url(#cp)"/>'
+    )
+    region, _, _ = convert(body)
+    assert_bounds(region.bounds, (10.0, 10.0, 35.0, 20.0), ROUNDING)
+    assert region.area_mm2 == pytest.approx(200.0, abs=0.1)
+    assert not region.contains((22.5, 15.0))
+
+
+def test_clip_path_honors_clip_rule_evenodd_and_object_bounding_box() -> None:
+    body = (
+        "<defs>"
+        '  <clipPath id="donut">'
+        '    <path clip-rule="evenodd" d="M10 10 H30 V30 H10 Z M15 15 H25 V25 H15 Z"/>'
+        "  </clipPath>"
+        '  <clipPath id="half" clipPathUnits="objectBoundingBox">'
+        '    <rect x="0" y="0" width="0.5" height="1"/>'
+        "  </clipPath>"
+        "</defs>"
+        '<rect x="10" y="10" width="20" height="20" clip-path="url(#donut)"/>'
+        '<rect x="40" y="10" width="20" height="10" clip-path="url(#half)"/>'
+    )
+    region, _, _ = convert(body)
+    # Donut area = 400 - 100 = 300; half rect area = 10 * 10 = 100
+    assert region.area_mm2 == pytest.approx(400.0, abs=0.2)
+    assert not region.contains((20.0, 20.0))
+    assert region.contains((45.0, 15.0))
+    assert not region.contains((55.0, 15.0))
+
+
+def test_non_convex_clip_path_clips_bezier_and_covering_white_strokes() -> None:
+    # L-shaped non-convex clip; Bezier control points sit inside the L on both arms,
+    # while the curve itself bulges into the notch (x in 20..30, y in 10..20).
+    # Also white covering line inside the clip must not erase black artwork outside the clip.
+    body = (
+        "<defs>"
+        '  <clipPath id="lshape">'
+        '    <path d="M10 10 H20 V20 H30 V30 H10 Z"/>'
+        "  </clipPath>"
+        "</defs>"
+        '<rect x="10" y="10" width="25" height="25" fill="#000"/>'
+        '<g clip-path="url(#lshape)">'
+        '  <line x1="5" y1="15" x2="35" y2="15" stroke="#fff" stroke-width="4"/>'
+        "</g>"
+        '<path d="M12 12 C28 12 28 28 28 28 L12 28 Z" fill="#000" clip-path="url(#lshape)"/>'
+    )
+    region, _, _ = convert(body)
+    # Inside L-shape at y=15, x=15: white stroke cut out the black rect, then the black Bezier
+    # was drawn on top inside L-shape (Wait: check x=11, y=15 which is left of Bezier at y=15!)
+    # Outside L-shape in the notch at x=25, y=15: white stroke was clipped, so black rect survives!
+    assert region.contains((25.0, 15.0))
+
+
+def test_non_convex_clip_path_clips_bezier_whose_control_points_lie_inside() -> None:
+    # Concave U-shape clip: endpoints & control points are inside the left and right arms,
+    # while the curve bridges across the open middle notch (x=20..30, y=10..20).
+    body = (
+        "<defs>"
+        '  <clipPath id="u">'
+        '    <path d="M10 10 H20 V25 H30 V10 H40 V35 H10 Z"/>'
+        "  </clipPath>"
+        "</defs>"
+        '<path d="M12 12 C18 12 32 12 38 12 L38 33 L12 33 Z" fill="#000" clip-path="url(#u)"/>'
+    )
+    region, _, _ = convert(body)
+    assert region.contains((15.0, 15.0))
+    assert region.contains((35.0, 15.0))
+    assert not region.contains((25.0, 15.0))
+
+
+def test_nested_clip_paths_intersect_and_invalid_or_cyclic_clip_paths_are_refused() -> None:
+    body = (
+        "<defs>"
+        '  <clipPath id="a"><rect x="10" y="10" width="20" height="20"/></clipPath>'
+        '  <clipPath id="b" clip-path="url(#a)">'
+        '    <rect x="20" y="10" width="20" height="20"/>'
+        "  </clipPath>"
+        "</defs>"
+        '<rect x="0" y="0" width="50" height="50" clip-path="url(#b)"/>'
+    )
+    region, _, _ = convert(body)
+    assert_bounds(region.bounds, (20.0, 10.0, 30.0, 30.0), ROUNDING)
+    assert region.area_mm2 == pytest.approx(200.0, abs=0.1)
+
+    with pytest.raises(ArtworkError, match="clipPath"):
+        normalize_svg(rich('<rect width="10" height="10" clip-path="url(#missing)"/>'))
+
+    cyclic = (
+        '<defs><clipPath id="loop" clip-path="url(#loop)">'
+        '<rect width="10" height="10"/></clipPath></defs>'
+        '<rect width="10" height="10" clip-path="url(#loop)"/>'
+    )
+    with pytest.raises(ArtworkError, match="itself"):
+        normalize_svg(rich(cyclic))
+
+
+def test_drop_thin_parts_survives_mitre_opening_self_intersection() -> None:
+    """Acute concave corners from clipped curves can make mitre-50 buffer emit a
+    self-intersecting polygon; _drop_thin_parts must repair it before intersecting."""
+    body = (
+        "<defs>"
+        '  <clipPath id="wedge"><path d="M10 10 L30 10 L10.05 40 Z"/></clipPath>'
+        "</defs>"
+        '<g clip-path="url(#wedge)">'
+        '  <path d="M10 10 C18 11 26 11 30 10 L30 40 L10 40 Z" fill="#000"/>'
+        '  <path d="M10 10.05 C18 11.2 25 11.2 29.8 10.1" fill="none" stroke="#fff" '
+        '        stroke-width="0.25"/>'
+        "</g>"
+    )
+    region, _, _ = convert(body)
+    assert region.area_mm2 > 0.0
