@@ -92,6 +92,10 @@ if TYPE_CHECKING:
 MAX_PATH_POINTS = 200
 """The most points one path of a plan may have. Longer outlines are cut into pieces."""
 
+MAX_PATH_MARK_S = 0.45
+"""Longest marking travel time one MarkPath from ``make_plan`` may take on its own, so even with
+per-segment delays and jumps to/from field centre it always fits inside a 1.0 s mark chunk."""
+
 MAX_PREVIEW_CONTOURS = 60
 """The most separate design rings carried for the red-dot outline preview."""
 
@@ -229,11 +233,25 @@ def make_plan(  # noqa: PLR0917  (the contract in jobs.md fixes this signature)
 
     region = _region_inside_window(artwork, jig)
     face_passes: list[FacePass] = []
+    scale = max(abs(field.scale_x), abs(field.scale_y), 1.0)
     for spec in profile.passes:
+        max_path_mm = max(1.0, MAX_PATH_MARK_S * spec.params.speed_mm_s / scale)
         if spec.kind == "hatch":
-            paths: Sequence[Sequence[Point]] = _hatch_lines(region, spec)
+            paths: Sequence[Sequence[Point]] = [
+                piece
+                for line in _hatch_lines(region, spec)
+                for piece in (
+                    (line,)
+                    if len(line) == 2 and math.dist(line[0], line[1]) <= max_path_mm
+                    else split_path(line, max_length_mm=max_path_mm)
+                )
+            ]
         else:
-            paths = [piece for ring in region.contours() for piece in split_path((*ring, ring[0]))]
+            paths = [
+                piece
+                for ring in region.contours()
+                for piece in split_path((*ring, ring[0]), max_length_mm=max_path_mm)
+            ]
         face_passes.append((spec.name, spec.params, paths))
     if not any(paths for _, _, paths in face_passes):
         raise ArtworkError(
@@ -475,17 +493,55 @@ def _preview_contours_from_region(
     return tuple(ordered)
 
 
-def split_path(points: Sequence[Point]) -> list[tuple[Point, ...]]:
-    """Cut a polyline into pieces of at most ``MAX_PATH_POINTS`` points.
+def split_path(
+    points: Sequence[Point], *, max_length_mm: float | None = None
+) -> list[tuple[Point, ...]]:
+    """Cut a polyline into pieces of at most ``MAX_PATH_POINTS`` points (and, when
+    ``max_length_mm`` is given, at most ``max_length_mm`` of travel per piece).
 
     Each piece starts at the point where the last one ended, so together they draw the
     same line with no gap. Every piece has at least two points.
     """
-    pieces = []
-    start = 0
-    while start < len(points) - 1:
-        pieces.append(tuple(points[start : start + MAX_PATH_POINTS]))
-        start += MAX_PATH_POINTS - 1
+    if max_length_mm is None:
+        pieces = []
+        start = 0
+        while start < len(points) - 1:
+            pieces.append(tuple(points[start : start + MAX_PATH_POINTS]))
+            start += MAX_PATH_POINTS - 1
+        return pieces
+    if not (is_finite_number(max_length_mm) and max_length_mm > 0):
+        raise ValueError(f"max_length_mm must be a positive finite number, got {max_length_mm!r}.")
+    if len(points) < 2:
+        return []
+    pieces: list[tuple[Point, ...]] = []
+    cur: list[Point] = [points[0]]
+    cur_len = 0.0
+    for pt in points[1:]:
+        prev = cur[-1]
+        seg = math.dist(prev, pt)
+        if seg > max_length_mm:
+            if len(cur) >= 2:
+                pieces.append(tuple(cur))
+            steps = math.ceil(seg / max_length_mm)
+            ax, ay = prev
+            bx, by = pt
+            last = prev
+            for step in range(1, steps):
+                t = step / steps
+                mid = (ax + (bx - ax) * t, ay + (by - ay) * t)
+                pieces.append((last, mid))
+                last = mid
+            cur = [last, pt]
+            cur_len = math.dist(last, pt)
+            continue
+        if len(cur) >= MAX_PATH_POINTS or (len(cur) >= 2 and cur_len + seg > max_length_mm):
+            pieces.append(tuple(cur))
+            cur = [prev]
+            cur_len = 0.0
+        cur.append(pt)
+        cur_len += seg
+    if len(cur) >= 2:
+        pieces.append(tuple(cur))
     return pieces
 
 

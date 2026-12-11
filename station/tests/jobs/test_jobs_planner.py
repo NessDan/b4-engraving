@@ -46,15 +46,19 @@ from laserstation.jobs.planner import (
     plan_from_json,
     plan_to_json,
 )
+from laserstation.lmc.compiler import compile_mark
+from laserstation.lmc.verify import verify_mark
 from laserstation.model import (
     Artwork,
     CompiledPlan,
+    ControllerSettings,
     FieldCalibration,
     FilledPath,
     JigCalibration,
     Job,
     JobState,
     LaserParams,
+    MarkLimits,
     MarkPath,
     MaterialProfile,
     PassSpec,
@@ -1567,3 +1571,64 @@ def test_check_plan_refuses_what_is_not_a_whole_plan():
         check_plan("plan", STATION, FIELD)
     with pytest.raises(PlanError, match="digest"):
         check_plan(dataclasses.replace(plan_of(HATCH), digest="0" * 64), STATION, FIELD)
+
+
+def test_large_field_contour_splits_long_paths_so_compile_mark_fits_one_second_chunks():
+    jig = JigCalibration(
+        face_width_mm=200.0,
+        face_height_mm=200.0,
+        engrave_window_mm=(2.0, 2.0, 198.0, 198.0),
+    )
+    field = FieldCalibration(
+        field_size_mm=225.0,
+        swap_xy=True,
+        window_mm=(-100.0, -100.0, 100.0, 100.0),
+    )
+    limits = PlanLimits(max_seconds=300.0, max_line_energy_j_mm=0.2, max_dose_j_mm2=5.0)
+    mark_limits = MarkLimits(max_power_pct=100.0, max_seconds=300.0)
+    ctrl = ControllerSettings(
+        dialect="ezcad",
+        laser_on_delay_us=-300,
+        laser_off_delay_us=100,
+        polygon_delay_us=100,
+        end_delay_us=300,
+        open_mo_delay_ms=8.0,
+        jump_delay=50,
+        jump_speed_mm_s=2000.0,
+        speed_tick_ms=1.28,
+        max_chunk_s=1.0,
+    )
+
+    # Case 1: 120-vertex star-like ring (~1,400 mm perimeter, under 200 points) at 800 mm/s
+    star = tuple(
+        (
+            100.0 + (85.0 if i % 2 == 0 else 45.0) * math.cos(2.0 * math.pi * i / 120),
+            100.0 + (85.0 if i % 2 == 0 else 45.0) * math.sin(2.0 * math.pi * i / 120),
+        )
+        for i in range(120)
+    )
+    star_art = Artwork(
+        face_width_mm=200.0,
+        face_height_mm=200.0,
+        paths=(FilledPath(rings=(star,)),),
+        sha256="c" * 64,
+    )
+    star_pass = PassSpec("outline", "contour", LaserParams(24.0, 800.0, 40.0))
+    star_plan = make_plan(JOB, star_art, profile(star_pass), jig, field, limits)
+    assert len(star_plan.passes[0].paths) > 1
+    star_job = compile_mark(star_plan, field, ctrl)
+    verify_mark(star_job, star_plan, field, ctrl, mark_limits)
+
+    # Case 2: 180 mm square at 200 mm/s (each straight edge alone is 0.9 s -> subdivided cleanly)
+    square = ((10.0, 10.0), (190.0, 10.0), (190.0, 190.0), (10.0, 190.0))
+    square_art = Artwork(
+        face_width_mm=200.0,
+        face_height_mm=200.0,
+        paths=(FilledPath(rings=(square,)),),
+        sha256="d" * 64,
+    )
+    slow_pass = PassSpec("slow-outline", "contour", LaserParams(20.0, 200.0, 40.0))
+    slow_plan = make_plan(JOB, square_art, profile(slow_pass), jig, field, limits)
+    assert len(slow_plan.passes[0].paths) >= 8
+    slow_job = compile_mark(slow_plan, field, ctrl)
+    verify_mark(slow_job, slow_plan, field, ctrl, mark_limits)
